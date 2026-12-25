@@ -395,22 +395,25 @@ def stretch_to_len(seg: np.ndarray, rate: float, target_len: int) -> np.ndarray:
 def _join_slices(wav: np.ndarray, start_idx: int, lengths: list[int], target_len: int, xf: int) -> np.ndarray:
     """Repeat slices of wav from start_idx so each one begins exactly `length` after the last.
 
-    The crossfade uses the audio that follows each slice, so it never shortens the beat grid.
+    The crossfade uses the audio before each slice, so the beat grid and downbeats are untouched.
     """
     out = np.zeros((target_len, 2), dtype=np.float32)
     pos = 0
     for i, length in enumerate(lengths):
         if pos >= target_len:
             break
-        piece = wav[start_idx:start_idx + length + xf].copy()
-        if len(piece) < length + xf:
-            piece = np.vstack([piece, np.zeros((length + xf - len(piece), 2), dtype=np.float32)])
-        fade = np.linspace(0.0, 1.0, xf, dtype=np.float32)[:, None]
-        if i > 0:
-            piece[:xf] *= fade
-        piece[-xf:] *= 1.0 - fade
-        end = min(target_len, pos + len(piece))
-        out[pos:end] += piece[:end - pos]
+        pre = min(xf, start_idx, pos) if i > 0 else 0
+        piece = wav[start_idx - pre:start_idx + length].copy()
+        if len(piece) < pre + length:
+            piece = np.vstack([piece, np.zeros((pre + length - len(piece), 2), dtype=np.float32)])
+        fade_n = pre if pre > 0 else (min(int(0.001 * SR), length) if i > 0 else 0)
+        if fade_n:
+            fade = np.linspace(0.0, 1.0, fade_n, dtype=np.float32)[:, None]
+            piece[:fade_n] *= fade
+            out[pos - fade_n:pos] *= 1.0 - fade
+        start = pos - pre
+        end = min(target_len, start + len(piece))
+        out[start:end] += piece[:end - start]
         pos += length
     return out
 
@@ -608,7 +611,7 @@ def render_transition(
         mf = max(1, min(int(0.015 * SR), avail_a, max(0, len(wav_b) - in_idx)))
         a_cut = wav_a[out_idx - mf:out_idx] * np.linspace(1, 0, mf, dtype=np.float32)[:, None]
         b_in = wav_b[in_idx:in_idx + mf] * np.linspace(0, 1, mf, dtype=np.float32)[:, None]
-        return safe_peak(a_cut + b_in), out_idx - mf, in_idx + mf
+        return (a_cut + b_in).astype(np.float32), out_idx - mf, in_idx + mf
 
     # ── CUT / ECHO-THROW BASE ────────────────────────────────────────────────
     if base == "cut":
@@ -616,7 +619,7 @@ def render_transition(
             mf = max(1, min(int(0.015 * SR), avail_a, max(0, len(wav_b) - in_idx)))
             a_cut = wav_a[out_idx - mf:out_idx] * np.linspace(1, 0, mf, dtype=np.float32)[:, None]
             b_in = wav_b[in_idx:in_idx + mf] * np.linspace(0, 1, mf, dtype=np.float32)[:, None]
-            return safe_peak(a_cut + b_in), out_idx - mf, in_idx + mf
+            return (a_cut + b_in).astype(np.float32), out_idx - mf, in_idx + mf
 
         pre_n = max(64, min(int(1.6 * beat_a * SR), avail_a))
         tail_sec = max(2.2, 4.0 * beat_a)
@@ -655,7 +658,7 @@ def render_transition(
             tail_buf[pre_n:b_drop] *= np.linspace(1.0, 0.15, b_drop - pre_n, dtype=np.float32)[:, None]
         end_idx = min(len(tail_buf), b_drop + len(b_slice))
         tail_buf[b_drop:end_idx] += b_slice[:end_idx - b_drop]
-        return safe_peak(tail_buf), out_idx - pre_n, in_idx + min(tail_n, end_idx - b_drop)
+        return (tail_buf).astype(np.float32), out_idx - pre_n, in_idx + min(tail_n, end_idx - b_drop)
 
     # ── VINYL BRAKE BASE ─────────────────────────────────────────────────────
     if base == "brake":
@@ -679,12 +682,12 @@ def render_transition(
             b_sl = wav_b[in_idx:in_idx + tail_n]
             end_idx = min(len(wt), b_drop + len(b_sl))
             wt[b_drop:end_idx] += b_sl[:end_idx - b_drop]
-            return safe_peak(wt), out_idx - src_d, in_idx + max(0, end_idx - b_drop)
+            return (wt).astype(np.float32), out_idx - src_d, in_idx + max(0, end_idx - b_drop)
         gap_n = int(0.14 * beat_a * SR) if fx["breath_gap"] else int(0.05 * SR)
         gap = np.zeros((gap_n, 2), dtype=np.float32)
         b_in_len = max(1, min(int(0.02 * SR), len(wav_b) - in_idx))
         b_in = wav_b[in_idx:in_idx + b_in_len] * np.linspace(0, 1, b_in_len, dtype=np.float32)[:, None]
-        return safe_peak(np.vstack([braked, gap, b_in])), out_idx - src_d, in_idx + b_in_len
+        return (np.vstack([braked, gap, b_in])).astype(np.float32), out_idx - src_d, in_idx + b_in_len
 
     # ── BACKSPIN BASE ────────────────────────────────────────────────────────
     if base == "backspin":
@@ -710,10 +713,10 @@ def render_transition(
             b_sl = wav_b[in_idx:in_idx + tail_n]
             end_idx = min(len(wt), b_drop + len(b_sl))
             wt[b_drop:end_idx] += b_sl[:end_idx - b_drop]
-            return safe_peak(wt), out_idx - src_d, in_idx + max(0, end_idx - b_drop)
+            return (wt).astype(np.float32), out_idx - src_d, in_idx + max(0, end_idx - b_drop)
         b_in_len = max(1, min(int(0.02 * SR), len(wav_b) - in_idx))
         b_in = wav_b[in_idx:in_idx + b_in_len] * np.linspace(0, 1, b_in_len, dtype=np.float32)[:, None]
-        return safe_peak(np.vstack([spun, b_in])), out_idx - src_d, in_idx + b_in_len
+        return (np.vstack([spun, b_in])).astype(np.float32), out_idx - src_d, in_idx + b_in_len
 
     # ── BLEND / LOOP / LOOP_ROLL / STEM_SWAP BASES ───────────────────────────
     if base in ("loop", "loop_roll"):
@@ -721,6 +724,8 @@ def render_transition(
         unit_len = max(1024, int(loop_beats * beat_a * SR))
         use_inst_a = bool(fx.get("vocal_echo_out")) and has_stems_a
         src_for_loop = inst_a if use_inst_a else wav_a
+        # The loop must fit inside the overlap (a roll needs room for its shorter stages).
+        unit_len = max(1024, min(unit_len, ov_len // 2 if base == "loop_roll" else ov_len))
         # Loop the unit that ends on OUT, so track A plays all the way to the mark.
         best_s = max(floor_a, out_idx - unit_len)
         unit_len = max(1024, min(unit_len, out_idx - best_s))
@@ -813,7 +818,7 @@ def render_transition(
         a_fx = _render_fx_tail_send(a_send, beat_a, ov_len - len(a_send), fx)
         wet_extra += a_fx[:ov_len] * 0.72
 
-    return safe_peak(blend + wet_extra), a_pre, b_post
+    return (blend + wet_extra).astype(np.float32), a_pre, b_post
 
 
 def resolve_meta(entry: dict, metas: dict[str, dict]) -> dict:
@@ -863,6 +868,23 @@ def auto_order_tracks(entries: list[dict], metas: dict[str, dict]) -> list[dict]
     return ordered
 
 
+def resolve_marks(entry: dict, meta: dict, wav: np.ndarray, voc: np.ndarray | None) -> tuple[float, float]:
+    """Snapped (in, out) seconds for one plan entry."""
+    factor = float(entry.get("bpm_factor", 1.0))
+    win = int(entry.get("window_bars", 2))
+    r_in = parse_time(entry.get("rough_in"))
+    r_out = parse_time(entry.get("rough_out"))
+    in_t = snap_downbeat(
+        meta, wav, r_in if r_in is not None else float(meta.get("suggested_in", 0.0)),
+        win, "in", factor, voc,
+    )
+    def_out = float(meta.get("suggested_out", min(meta["duration"] - 2.0, in_t + 95.0)))
+    out_t = snap_downbeat(meta, wav, r_out if r_out is not None else def_out, win, "out", factor, voc)
+    if out_t <= in_t + 6.0:
+        out_t = min(meta["duration"] - 0.5, in_t + 30.0)
+    return in_t, out_t
+
+
 def _prepare_gap(plan: dict, gap_idx: int) -> dict:
     metas = load_all_meta()
     tracks = plan["tracks"]
@@ -879,19 +901,9 @@ def _prepare_gap(plan: dict, gap_idx: int) -> dict:
     fa = float(ea.get("bpm_factor", 1.0))
     fb = float(eb.get("bpm_factor", 1.0))
     bpm_a, bpm_b = effective_bpm(ma, fa), effective_bpm(mb, fb)
-    win = int(ea.get("window_bars", 2))
-    win_b = int(eb.get("window_bars", 2))
     beats_ov = int(ea.get("beats", 8))
-
-    rough_out = parse_time(ea.get("rough_out"))
-    rough_in = parse_time(eb.get("rough_in"))
-    if rough_out is None:
-        rough_out = float(ma.get("suggested_out", min(ma["duration"] - 4.0, 95.0)))
-    if rough_in is None:
-        rough_in = float(mb.get("suggested_in", 0.0))
-
-    out_t = snap_downbeat(ma, wa, rough_out, window_bars=win, role="out", bpm_factor=fa, vocals_wav=va)
-    in_t = snap_downbeat(mb, wb, rough_in, window_bars=win_b, role="in", bpm_factor=fb, vocals_wav=vb)
+    _, out_t = resolve_marks(ea, ma, wa, va)
+    in_t, _ = resolve_marks(eb, mb, wb, vb)
     beat_a = 60.0 / bpm_a
     beat_b = 60.0 / bpm_b
     out_voc = vocal_band_rms(wa, out_t - beat_a, out_t + 0.15 * beat_a, va)
@@ -1063,17 +1075,7 @@ def export_full_mix(plan: dict, output_name: str = "my_krnb_mix.m4a") -> dict:
         w, _ = sf.read(m["wav"], dtype="float32", always_2d=True)
         voc, inst = _load_stems_for(m)
         factor = float(e.get("bpm_factor", 1.0))
-        win = int(e.get("window_bars", 2))
-        r_in = parse_time(e.get("rough_in"))
-        r_out = parse_time(e.get("rough_out"))
-        in_t = snap_downbeat(
-            m, w, r_in if r_in is not None else float(m.get("suggested_in", 0.0)),
-            win, "in", factor, voc,
-        )
-        def_out = float(m.get("suggested_out", min(m["duration"] - 2.0, in_t + 95.0)))
-        out_t = snap_downbeat(m, w, r_out if r_out is not None else def_out, win, "out", factor, voc)
-        if out_t <= in_t + 6.0:
-            out_t = min(m["duration"] - 0.5, in_t + 30.0)
+        in_t, out_t = resolve_marks(e, m, w, voc)
         g = track_gain(Path(m["wav"]))
         w, voc, inst = (None if x is None else x * g for x in (w, voc, inst))
         return e, m, w, voc, inst, effective_bpm(m, factor), in_t, out_t
@@ -1097,6 +1099,8 @@ def export_full_mix(plan: dict, output_name: str = "my_krnb_mix.m4a") -> dict:
         )
         fx_ov = ea.get("fx") if req != "auto" and isinstance(ea.get("fx"), dict) else None
         beats_ov = int(ea.get("beats", 8))
+        # A short segment may already be used up by the previous overlap: move OUT later.
+        out_t = max(out_t, min(ma["duration"] - 0.5, prev_b_start / SR + beats_ov * 60.0 / bpm_a))
 
         tr, a_pre, b_post = render_transition(
             mode, wa, wb, bpm_a, bpm_b, out_t, in_t,
@@ -1115,12 +1119,14 @@ def export_full_mix(plan: dict, output_name: str = "my_krnb_mix.m4a") -> dict:
         prev_b_start = b_post
         cur = nxt
 
-    tail_end = int(cur[7] * SR)
+    # Always leave enough of the last track to fade out on.
+    tail_end = min(len(cur[2]), max(int(cur[7] * SR), prev_b_start + 4 * SR))
     if tail_end > prev_b_start:
-        last = cur[2][prev_b_start:tail_end].copy()
-        fade_n = min(len(last), 4 * SR)
-        last[-fade_n:] *= np.cos(np.linspace(0.0, np.pi / 2, fade_n, dtype=np.float32))[:, None]
-        chunks.append(last)
+        chunks.append(cur[2][prev_b_start:tail_end].copy())
+    last = chunks[-1].copy()
+    fade_n = min(len(last), 4 * SR)
+    last[-fade_n:] *= np.cos(np.linspace(0.0, np.pi / 2, fade_n, dtype=np.float32))[:, None]
+    chunks[-1] = last
 
     full = safe_peak(np.vstack(chunks))
     raw_wav = OUT_DIR / "_full_mix_raw.wav"
@@ -1155,6 +1161,10 @@ def main():
     args = ap.parse_args()
 
     plan = json.loads(Path(args.plan).read_text())
+    known = load_all_meta()
+    for e in [t for t in plan["tracks"] if t.get("id") not in known and not t.get("file")]:
+        print(f"[warn] skipping unavailable track: {e.get('id')}")
+        plan["tracks"].remove(e)
     if args.previews:
         modes = ALL_MODES if args.all_modes else None
         for i in range(len(plan["tracks"]) - 1):

@@ -178,12 +178,13 @@ def get_config():
 
 
 @app.get("/api/state")
-def get_state():
+def get_state(playlist: str = ""):
     metas = load_all_meta()
     plan = load_plan()
     last_export = None
-    mix_path = OUT_DIR / "my_krnb_mix.m4a"
-    tl_path = OUT_DIR / "tracklist.txt"
+    stem = clean_name(playlist) if playlist else "my_krnb_mix"
+    mix_path = OUT_DIR / f"{stem}.m4a"
+    tl_path = OUT_DIR / ("tracklist.txt" if stem == "my_krnb_mix" else f"{stem}.tracklist.txt")
     if mix_path.exists():
         last_export = {
             "filename": mix_path.name,
@@ -217,6 +218,8 @@ def save_playlist(req: PlaylistRequest):
     name = clean_name(req.name)
     if req.tracks is not None:
         save_plan({"tracks": req.tracks})
+    # The Mac disk ignores case: keep the existing spelling when replacing a playlist.
+    name = next((p.stem for p in PLAYLIST_DIR.glob("*.json") if p.stem.casefold() == name.casefold()), name)
     write_plan_file(PLAYLIST_DIR / f"{name}.json", json.loads(PLAN_PATH.read_text()))
     return {"name": name}
 

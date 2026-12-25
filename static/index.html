@@ -1448,7 +1448,8 @@ async function doExport() {
 }
 
 async function init() {
-  const res = await fetch('/api/state');
+  const playlist = localStorage.getItem('magicdj.playlist') || '';
+  const res = await fetch(`/api/state?playlist=${encodeURIComponent(playlist)}`);
   const data = await res.json();
   plan = data.plan || { tracks: [] };
   metas = data.metas || {};
@@ -1515,6 +1516,8 @@ $('savePlaylistBtn').addEventListener('click', async () => {
 $('undoBtn').addEventListener('click', async () => {
   try {
     await postJson('/api/undo');
+    // The restored plan may not be the selected playlist: don't let Save overwrite it.
+    localStorage.setItem('magicdj.playlist', '');
     location.reload();
   } catch (e) { toast(e.message, 'err'); }
 });
