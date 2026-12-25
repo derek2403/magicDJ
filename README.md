@@ -30,6 +30,7 @@ Open `http://127.0.0.1:8000` to:
 - Preview your exact custom FX combo or an 8-preset parallel audition pack
 - Run **✦ AI Mix Director** (Local Smart Director for free, or Claude API when `ANTHROPIC_API_KEY` is provided)
 - Save named **playlists** (stored in `playlists/`), undo an auto-order or AI mix, and export each playlist to its own `out/<name>.m4a`
+- Lower or raise any song by up to 2 semitones so its key matches its neighbours
 - **Auto Highlights**: find each song's hook, order by key and tempo, and join them with the beat-locked **Smooth** transition
 - Export a loudness-normalized 256 kbps AAC `.m4a` mix + `out/tracklist.txt` under Apple Music's 200 MB Sync Library cap
 

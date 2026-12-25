@@ -651,6 +651,12 @@ function displayTitle(m) {
   return m?.display_title || m?.title || 'Untitled';
 }
 
+// One semitone is seven steps round the Camelot wheel.
+function shiftCamelot(code, n) {
+  const num = parseInt(code, 10), letter = code.slice(-1);
+  return `${((((num - 1 + 7 * (n || 0)) % 12) + 12) % 12) + 1}${letter}`;
+}
+
 function camelotMatch(a, b) {
   const na = parseInt(a.slice(0, -1), 10), la = a.slice(-1);
   const nb = parseInt(b.slice(0, -1), 10), lb = b.slice(-1);
@@ -852,6 +858,21 @@ function getOrCreateCard(track) {
   camPill.style.background = `${camColor(m.camelot)}1a`;
   camPill.textContent = `${m.camelot} · ${m.key}`;
 
+  const keySel = document.createElement('select'); keySel.className = 'sm';
+  keySel.title = 'Change key for the mix (tempo unchanged). Deck playback stays in the original key.';
+  [2, 1, 0, -1, -2].forEach((n) => {
+    const o = document.createElement('option'); o.value = n;
+    o.textContent = n ? `Key ${n > 0 ? '+' : ''}${n} → ${shiftCamelot(m.camelot, n)}` : 'Key: original';
+    keySel.appendChild(o);
+  });
+  keySel.value = String(track.key_shift || 0);
+  keySel.addEventListener('change', () => {
+    const t = entryRef(); if (!t) return;
+    t.key_shift = Number(keySel.value);
+    previewCache.clear();
+    scheduleSave(); renderTimeline();
+  });
+
   const durPill = document.createElement('span'); durPill.className = 'pill mono';
   durPill.textContent = fmt(m.duration);
 
@@ -860,7 +881,7 @@ function getOrCreateCard(track) {
   const upBtn = document.createElement('button'); upBtn.className = 'icon sm'; upBtn.textContent = '↑'; upBtn.title = 'Move up';
   const downBtn = document.createElement('button'); downBtn.className = 'icon sm'; downBtn.textContent = '↓'; downBtn.title = 'Move down';
   const delBtn = document.createElement('button'); delBtn.className = 'icon sm ghost'; delBtn.textContent = '×'; delBtn.title = 'Remove track';
-  head.append(num, title, bpmPill, factorGroup, camPill, durPill, stemBtn, spacer, upBtn, downBtn, delBtn);
+  head.append(num, title, bpmPill, factorGroup, camPill, keySel, durPill, stemBtn, spacer, upBtn, downBtn, delBtn);
 
   // Section Map Bar
   const secBar = document.createElement('div'); secBar.className = 'section-bar';
@@ -1131,7 +1152,8 @@ function buildGapCard(idx) {
   const cands = [bb, bb * 0.5, bb * 2.0];
   const matched = cands.reduce((p, c) => (Math.abs(c - ba) < Math.abs(p - ba) ? c : p));
   const diffPct = Math.abs(matched - ba) / Math.max(ba, 1) * 100;
-  const harm = camelotMatch(ma.camelot, mb.camelot);
+  const camA = shiftCamelot(ma.camelot, ta.key_shift), camB = shiftCamelot(mb.camelot, tb.key_shift);
+  const harm = camelotMatch(camA, camB);
   const key = `${ta.id}->${tb.id}`;
   // Display copy only: written back to the plan when the user edits the rack.
   const fx = getEffectiveFx(ta);
@@ -1147,7 +1169,7 @@ function buildGapCard(idx) {
   bpmP.textContent = `${ba.toFixed(1)} → ${bb.toFixed(1)} BPM (Δ ${diffPct.toFixed(1)}%)`;
   const keyP = document.createElement('span');
   keyP.className = `pill mono ${harm ? 'ok' : 'warn'}`;
-  keyP.textContent = `${harm ? '● Match' : '◐ Reset'} ${ma.camelot} → ${mb.camelot}`;
+  keyP.textContent = `${harm ? '● Match' : '◐ Reset'} ${camA} → ${camB}`;
   const activeModeP = document.createElement('span'); activeModeP.className = 'pill violet';
   activeModeP.textContent = ta.transition || 'auto';
 
