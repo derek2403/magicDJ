@@ -358,6 +358,13 @@ def sweep_filter(
         except ValueError:
             filt = seg
         out += filt * w[:, None]
+
+    # A sweep that starts "open" must begin on the dry signal, otherwise the
+    # filter's edge transient steps against the preceding audio (audible click).
+    if (btype == "high" and f_start <= 60.0) or (btype == "low" and f_start >= 16000.0):
+        ramp = min(n, int(0.04 * SR))
+        g = np.linspace(0.0, 1.0, ramp, dtype=np.float32)[:, None]
+        out[:ramp] = seg[:ramp] * (1.0 - g) + out[:ramp] * g
     return out
 
 
