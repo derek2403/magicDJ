@@ -2,6 +2,7 @@
 """Modular DSP transition engine & CLI runner driven by beat_this metadata and demucs-mlx stems."""
 import argparse
 import json
+import re
 import subprocess
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -896,6 +897,10 @@ def _prepare_gap(plan: dict, gap_idx: int) -> dict:
     out_voc = vocal_band_rms(wa, out_t - beat_a, out_t + 0.15 * beat_a, va)
     in_voc = vocal_band_rms(wb, in_t, in_t + 2.0 * beat_b, vb)
 
+    ga, gb = track_gain(Path(ma["wav"])), track_gain(Path(mb["wav"]))
+    wa, va, ia = (None if x is None else x * ga for x in (wa, va, ia))
+    wb, vb, ib = (None if x is None else x * gb for x in (wb, vb, ib))
+
     _, matched_b = effective_bpm_ratio(bpm_a, bpm_b)
     diff_pct = round(abs(matched_b - bpm_a) / max(bpm_a, 1.0) * 100.0, 1)
     harm = is_harmonic(ma["camelot"], mb["camelot"])
@@ -998,6 +1003,35 @@ def render_previews_for_gap(plan: dict, gap_idx: int, modes: list[str] | None = 
     }
 
 
+# Tracks are levelled to TRACK_LUFS before mixing (headroom for overlaps);
+# the finished mix is then raised to MIX_LUFS with a peak limiter.
+TRACK_LUFS = -18.0
+MIX_LUFS = -14.0
+_LUFS_CACHE: dict[tuple, float] = {}
+
+
+def measure_lufs(wav_path: Path) -> float:
+    st = Path(wav_path).stat()
+    key = (str(wav_path), st.st_size, st.st_mtime_ns)
+    if key not in _LUFS_CACHE:
+        res = subprocess.run(
+            ["ffmpeg", "-hide_banner", "-nostats", "-i", str(wav_path),
+             "-af", "ebur128=framelog=quiet", "-f", "null", "-"],
+            check=True, capture_output=True, text=True,
+        )
+        found = re.findall(r"I:\s+(-?[\d.]+) LUFS", res.stderr)
+        _LUFS_CACHE[key] = float(found[-1]) if found else -70.0
+    return _LUFS_CACHE[key]
+
+
+def track_gain(wav_path: Path) -> float:
+    """Linear gain that brings a whole track to TRACK_LUFS (silence is left alone)."""
+    lufs = measure_lufs(wav_path)
+    if lufs <= -60.0:
+        return 1.0
+    return float(10.0 ** (np.clip(TRACK_LUFS - lufs, -12.0, 9.0) / 20.0))
+
+
 def encode_output(raw_wav: Path, final_out: Path) -> None:
     ext = final_out.suffix.lower()
     codec = (
@@ -1005,10 +1039,13 @@ def encode_output(raw_wav: Path, final_out: Path) -> None:
         if ext == ".m4a"
         else ["-c:a", "libmp3lame", "-b:a", "320k"]
     )
+    lufs = measure_lufs(raw_wav)
+    gain_db = 0.0 if lufs <= -60.0 else MIX_LUFS - lufs
     subprocess.run(
         [
             "ffmpeg", "-y", "-v", "error", "-i", str(raw_wav),
-            "-af", "loudnorm=I=-14:TP=-1.5:LRA=11", *codec, str(final_out),
+            "-af", f"volume={gain_db:.2f}dB,alimiter=limit=0.79:level=disabled",
+            "-ar", str(SR), *codec, str(final_out),
         ],
         check=True,
     )
@@ -1020,8 +1057,8 @@ def export_full_mix(plan: dict, output_name: str = "my_krnb_mix.m4a") -> dict:
     if len(tracks) < 2:
         raise ValueError("Need at least 2 tracks to export a mix.")
 
-    loaded = []
-    for e in tracks:
+    def load(e: dict) -> tuple:
+        """Load one track, snap its marks and level it. Only two are held at a time."""
         m = resolve_meta(e, metas)
         w, _ = sf.read(m["wav"], dtype="float32", always_2d=True)
         voc, inst = _load_stems_for(m)
@@ -1037,18 +1074,22 @@ def export_full_mix(plan: dict, output_name: str = "my_krnb_mix.m4a") -> dict:
         out_t = snap_downbeat(m, w, r_out if r_out is not None else def_out, win, "out", factor, voc)
         if out_t <= in_t + 6.0:
             out_t = min(m["duration"] - 0.5, in_t + 30.0)
-        loaded.append((e, m, w, voc, inst, effective_bpm(m, factor), in_t, out_t))
+        g = track_gain(Path(m["wav"]))
+        w, voc, inst = (None if x is None else x * g for x in (w, voc, inst))
+        return e, m, w, voc, inst, effective_bpm(m, factor), in_t, out_t
 
     OUT_DIR.mkdir(parents=True, exist_ok=True)
     chunks = []
-    prev_b_start = int(loaded[0][6] * SR)
+    cur = load(tracks[0])
+    prev_b_start = int(cur[6] * SR)
     cursor_s = 0.0
-    title0 = loaded[0][1].get("display_title") or loaded[0][1]["title"]
+    title0 = cur[1].get("display_title") or cur[1]["title"]
     tracklist = [f"00:00  {title0}"]
 
-    for i in range(len(loaded) - 1):
-        ea, ma, wa, va, ia, bpm_a, _, out_t = loaded[i]
-        _, mb, wb, vb, ib, bpm_b, in_t, _ = loaded[i + 1]
+    for next_entry in tracks[1:]:
+        nxt = load(next_entry)
+        ea, ma, wa, va, ia, bpm_a, _, out_t = cur
+        _, mb, wb, vb, ib, bpm_b, in_t, _ = nxt
         req = ea.get("transition", "auto")
         mode = (
             choose_auto_mode(bpm_a, ma["camelot"], bpm_b, mb["camelot"], va is not None)
@@ -1063,7 +1104,7 @@ def export_full_mix(plan: dict, output_name: str = "my_krnb_mix.m4a") -> dict:
             fx_override=fx_ov, voc_a=va, inst_a=ia, voc_b=vb, inst_b=ib,
         )
         if a_pre > prev_b_start:
-            body = wa[prev_b_start:a_pre]
+            body = wa[prev_b_start:a_pre].copy()
             chunks.append(body)
             cursor_s += len(body) / SR
         mm, ss = divmod(int(cursor_s), 60)
@@ -1072,10 +1113,14 @@ def export_full_mix(plan: dict, output_name: str = "my_krnb_mix.m4a") -> dict:
         chunks.append(tr)
         cursor_s += len(tr) / SR
         prev_b_start = b_post
+        cur = nxt
 
-    tail_end = int(loaded[-1][7] * SR)
+    tail_end = int(cur[7] * SR)
     if tail_end > prev_b_start:
-        chunks.append(loaded[-1][2][prev_b_start:tail_end])
+        last = cur[2][prev_b_start:tail_end].copy()
+        fade_n = min(len(last), 4 * SR)
+        last[-fade_n:] *= np.cos(np.linspace(0.0, np.pi / 2, fade_n, dtype=np.float32))[:, None]
+        chunks.append(last)
 
     full = safe_peak(np.vstack(chunks))
     raw_wav = OUT_DIR / "_full_mix_raw.wav"
