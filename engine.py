@@ -386,54 +386,54 @@ def stretch_to_len(seg: np.ndarray, rate: float, target_len: int) -> np.ndarray:
     return np.vstack([out.astype(np.float32), pad])
 
 
-def _micro_xfade_join(chunks: list[np.ndarray], xf: int) -> np.ndarray:
-    if not chunks:
-        return np.zeros((0, 2), dtype=np.float32)
-    out = chunks[0].copy()
-    for chunk in chunks[1:]:
-        use_xf = min(xf, len(out) // 3, len(chunk) // 3)
-        if use_xf > 4:
-            fade = np.linspace(0.0, 1.0, use_xf, dtype=np.float32)[:, None]
-            out[-use_xf:] = out[-use_xf:] * (1.0 - fade) + chunk[:use_xf] * fade
-            out = np.vstack([out, chunk[use_xf:]])
-        else:
-            out = np.vstack([out, chunk])
-    return out.astype(np.float32)
+def _join_slices(wav: np.ndarray, start_idx: int, lengths: list[int], target_len: int, xf: int) -> np.ndarray:
+    """Repeat slices of wav from start_idx so each one begins exactly `length` after the last.
+
+    The crossfade uses the audio that follows each slice, so it never shortens the beat grid.
+    """
+    out = np.zeros((target_len, 2), dtype=np.float32)
+    pos = 0
+    for i, length in enumerate(lengths):
+        if pos >= target_len:
+            break
+        piece = wav[start_idx:start_idx + length + xf].copy()
+        if len(piece) < length + xf:
+            piece = np.vstack([piece, np.zeros((length + xf - len(piece), 2), dtype=np.float32)])
+        fade = np.linspace(0.0, 1.0, xf, dtype=np.float32)[:, None]
+        if i > 0:
+            piece[:xf] *= fade
+        piece[-xf:] *= 1.0 - fade
+        end = min(target_len, pos + len(piece))
+        out[pos:end] += piece[:end - pos]
+        pos += length
+    return out
 
 
 def make_loop(wav: np.ndarray, start_idx: int, unit_len: int, target_len: int) -> np.ndarray:
-    unit = wav[start_idx:start_idx + unit_len].copy()
-    if len(unit) < unit_len:
-        unit = np.vstack([unit, np.zeros((unit_len - len(unit), 2), dtype=np.float32)])
     xf = min(int(0.012 * SR), max(8, unit_len // 16))
-    repeats = max(2, int(np.ceil((target_len + xf * 4) / max(1, unit_len - xf))))
-    joined = _micro_xfade_join([unit.copy() for _ in range(repeats)], xf)
-    return joined[:target_len]
+    repeats = int(np.ceil(target_len / max(1, unit_len))) + 1
+    return _join_slices(wav, start_idx, [unit_len] * repeats, target_len, xf)
 
 
 def make_loop_roll(wav: np.ndarray, start_idx: int, unit_len: int, target_len: int) -> np.ndarray:
     """Progressive DJ loop roll: full -> 1/2 -> 1/4 -> 1/8 beat-synced stutter build."""
-    unit = wav[start_idx:start_idx + unit_len].copy()
-    if len(unit) < unit_len:
-        unit = np.vstack([unit, np.zeros((unit_len - len(unit), 2), dtype=np.float32)])
     xf = min(int(0.008 * SR), max(6, unit_len // 24))
-    # Schedule: (fraction_of_unit, fraction_of_target_duration)
-    schedule = [(1.0, 0.42), (0.5, 0.25), (0.25, 0.19), (0.125, 0.14)]
-    pieces: list[np.ndarray] = []
+    lengths: list[int] = []
     acc = 0
-    for frac, share in schedule:
+    share_end = 0.0
+    for frac, share in [(1.0, 0.42), (0.5, 0.25), (0.25, 0.19), (0.125, 0.14)]:
         slice_len = max(512, int(unit_len * frac))
-        seg_budget = max(slice_len, int(target_len * share))
-        piece = unit[:slice_len]
-        local_acc = 0
-        while local_acc < seg_budget and acc < target_len + xf * 2:
-            pieces.append(piece.copy())
-            local_acc += max(1, slice_len - xf)
-            acc += max(1, slice_len - xf)
-    joined = _micro_xfade_join(pieces, xf)
-    if len(joined) >= target_len:
-        return joined[:target_len]
-    return np.vstack([joined, np.zeros((target_len - len(joined), 2), dtype=np.float32)])
+        share_end += share * target_len
+        added = 0
+        # Every stage plays at least once; later stages repeat until their share is used.
+        while acc < target_len and (added == 0 or acc + slice_len <= share_end):
+            lengths.append(slice_len)
+            acc += slice_len
+            added += 1
+    while acc < target_len:
+        lengths.append(lengths[-1])
+        acc += lengths[-1]
+    return _join_slices(wav, start_idx, lengths, target_len, xf)
 
 
 def apply_echo_tail(
@@ -519,25 +519,6 @@ def apply_stutter_gate(seg: np.ndarray, beat_a: float, mix: float = 0.7) -> np.n
     env = np.convolve(env, kernel, mode="same")
     gate = 1.0 - strength * (1.0 - env)
     return (seg * gate[:, None]).astype(np.float32)
-
-
-def _select_clean_loop_start(
-    wav: np.ndarray,
-    out_idx: int,
-    unit_len: int,
-    floor_a: int,
-    vocals_wav: np.ndarray | None = None,
-) -> int:
-    best_s = max(floor_a, out_idx - unit_len)
-    best_rms = 9e9
-    for k in range(1, 9):
-        cand_s = out_idx - k * unit_len
-        if cand_s < floor_a:
-            break
-        r = vocal_band_rms(wav, cand_s / SR, (cand_s + unit_len) / SR, vocals_wav)
-        if r < best_rms:
-            best_rms, best_s = r, cand_s
-    return best_s
 
 
 def _render_fx_tail_send(
@@ -734,7 +715,8 @@ def render_transition(
         unit_len = max(1024, int(loop_beats * beat_a * SR))
         use_inst_a = bool(fx.get("vocal_echo_out")) and has_stems_a
         src_for_loop = inst_a if use_inst_a else wav_a
-        best_s = _select_clean_loop_start(src_for_loop, out_idx, unit_len, floor_a, voc_a)
+        # Loop the unit that ends on OUT, so track A plays all the way to the mark.
+        best_s = max(floor_a, out_idx - unit_len)
         unit_len = max(1024, min(unit_len, out_idx - best_s))
         a_pre = best_s
         if base == "loop_roll":
