@@ -24,7 +24,13 @@ def beat_grid(meta: dict, anchor: float, count: int) -> np.ndarray:
             if abs(near - want) <= 0.12 * period:
                 want = near
         grid.append(want)
-    return np.array(grid if step > 0 else grid[::-1])
+    times = np.array(grid if step > 0 else grid[::-1])
+    if len(times) < 3:
+        return times
+    # One steady tempo through the detected beats: following each one wobbles the speed.
+    k = np.arange(len(times))
+    period_fit, start = np.polyfit(k, times, 1)
+    return start + period_fit * k
 
 
 def bar_grid(meta: dict) -> np.ndarray:
@@ -50,6 +56,41 @@ def _fade(t: np.ndarray, start: float, end: float) -> np.ndarray:
 
 def _rms(x: np.ndarray) -> float:
     return float(np.sqrt(np.mean(x ** 2) + 1e-12)) if len(x) else 0.0
+
+
+def _match_stems(wav, voc, inst, a: int, b: int):
+    """Scale stems so their sum is as loud as the original (separation can rescale them)."""
+    total = voc[a:b] + inst[a:b]
+    power = float(np.sum(total ** 2))
+    g = float(np.sum(wav[a:b] * total) / power) if power > 1e-9 else 1.0
+    g = float(np.clip(g, 0.7, 1.4))
+    return voc[a:b] * g, inst[a:b] * g
+
+
+def _quiet_spot(voc: np.ndarray, beats: int, lo: float, hi: float, prefer: float) -> float:
+    """Position (0..1) in [lo, hi] where the singing pauses, close to prefer."""
+    n = len(voc)
+    half = max(1, int(n / beats / 2))
+    spots = np.arange(lo, hi + 1e-9, 0.5 / beats)
+    level = np.array([_rms(voc[max(0, int(p * n) - half):int(p * n) + half]) for p in spots])
+    loud = max(float(level.max()), 1e-6)
+    return float(spots[np.argmin(level / loud + 0.6 * np.abs(spots - prefer))])
+
+
+def _best_splice(tail: np.ndarray, wav_b: np.ndarray, b1: int) -> int:
+    """Shift (within 10 ms) where B's original audio lines up with the warped tail."""
+    edge, reach = len(tail), int(0.01 * SR)
+    mono = tail.mean(axis=1)
+    best, best_d = -2.0, 0
+    for d in range(-reach, reach + 1, 4):
+        a, b = b1 - edge + d, b1 + d
+        if a < 0 or b > len(wav_b):
+            continue
+        other = wav_b[a:b].mean(axis=1)
+        score = float(np.dot(mono, other) / (np.linalg.norm(mono) * np.linalg.norm(other) + 1e-9))
+        if score > best:
+            best, best_d = score, d
+    return best_d
 
 
 def smooth_transition(
@@ -82,7 +123,8 @@ def smooth_transition(
     source = [int(round(t * SR)) - b0 for t in gb]
 
     # One warp for both stems keeps them phase-locked to each other.
-    stack = np.hstack([inst_b[b0:b1], voc_b[b0:b1]])
+    vb_seg, ib_seg = _match_stems(wav_b, voc_b, inst_b, b0, b1)
+    stack = np.hstack([ib_seg, vb_seg])
     source[-1] = len(stack)
     warped = pyrb.timemap_stretch(stack, SR, list(zip(source, target))).astype(np.float32)
     total = target[-1]
@@ -92,7 +134,7 @@ def smooth_transition(
 
     n = min(target[beats], a1 - a0, total)
     t = np.linspace(0.0, 1.0, n, dtype=np.float32)[:, None]
-    ai, av = inst_a[a0:a0 + n], voc_a[a0:a0 + n]
+    av, ai = _match_stems(wav_a, voc_a, inst_a, a0, a0 + n)
     bi, bv = b_inst[:n], b_voc[:n]
 
     sos = butter(4, 180.0, btype="low", fs=SR, output="sos")
@@ -101,11 +143,16 @@ def smooth_transition(
     # Clashing keys: keep the two songs' harmony together for a shorter time.
     s = _fade(t, 0.1, 0.9) if harmonic else _fade(t, 0.3, 0.7)
     swap = _fade(t, 0.5 - 2.0 / beats, 0.5 + 2.0 / beats)
+    # Hand the singing over in pauses: A finishes a line, then B comes in.
+    a_done = _quiet_spot(av, beats, 0.25, 0.65, 0.5)
+    b_start = _quiet_spot(bv, beats, a_done + 0.5 / beats, 0.85, a_done + 2.0 / beats)
+    half_beat = 0.5 / beats
     mix = (
         (ai - low_a) * np.cos(0.5 * np.pi * s) + (bi - low_b) * np.sin(0.5 * np.pi * s)
         + low_a * (1.0 - swap) + low_b * swap
         # Vocals take turns: A finishes before B starts.
-        + av * (1.0 - _fade(t, 0.3, 0.6)) + bv * _fade(t, 0.6, 0.85)
+        + av * (1.0 - _fade(t, a_done - 2 * half_beat, a_done))
+        + bv * _fade(t, b_start - half_beat, b_start + half_beat)
     ).astype(np.float32)
 
     # Ride the level so the overlap neither sags nor jumps between the two songs.
@@ -128,5 +175,6 @@ def smooth_transition(
     edge = int(0.03 * SR)
     g = np.linspace(0.0, 1.0, edge, dtype=np.float32)[:, None]
     out[:edge] = wav_a[a0:a0 + edge] * (1 - g) + out[:edge] * g
-    out[-edge:] = out[-edge:] * (1 - g) + wav_b[b1 - edge:b1] * g
-    return out.astype(np.float32), a0, b1
+    d = _best_splice(out[-edge:], wav_b, b1)
+    out[-edge:] = out[-edge:] * (1 - g) + wav_b[b1 - edge + d:b1 + d] * g
+    return out.astype(np.float32), a0, b1 + d

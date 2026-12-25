@@ -58,7 +58,7 @@ def find_highlight(meta: dict, target_bars: int = 32) -> dict:
         if others:
             rep[i] = np.mean(sorted(others)[-2:])
     rep[n - 3:] = rep[n - 4]
-    hot = 0.45 * en + 0.3 * _norm(rep) + 0.25 * vo
+    hot = 0.4 * en + 0.4 * _norm(rep) + 0.2 * vo
 
     # Phrase phase: songs change most on phrase boundaries.
     change = np.r_[0.0, np.abs(np.diff(en)) + np.abs(np.diff(vo))]
@@ -74,8 +74,10 @@ def find_highlight(meta: dict, target_bars: int = 32) -> dict:
             score = hot[start:end].mean()
             score -= 0.006 * abs(length - target_bars)
             # The mix-in bars should be clear of singing, and so should the hand-off at the end.
-            score -= 0.22 * vo[start:start + 2].mean()
-            score -= 0.14 * vo[end - 2:end].mean()
+            score -= 0.1 * vo[start:start + 2].mean()
+            # Where the singers hand over: third bar going in, third from last going out.
+            score -= 0.15 * vo[start + 2]
+            score -= 0.15 * vo[end - 3]
             # Skip dead intros; don't open long before the music does.
             score -= 0.25 * max(0.0, 0.45 - en[start:start + 4].mean())
             # Leave the hook near the front so the song gets to the point.

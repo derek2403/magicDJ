@@ -226,12 +226,19 @@ def shift_camelot(code: str, semitones: int) -> str:
     return f"{(num - 1 + 7 * semitones) % 12 + 1}{letter}"
 
 
-def shift_key(entry: dict, *arrays):
-    """Apply an entry's optional key_shift (semitones, tempo unchanged) to its audio."""
+def shift_key(entry: dict, wav, voc, inst):
+    """Apply an entry's optional key_shift (semitones, tempo unchanged) to (mix, vocals, inst)."""
     n = int(entry.get("key_shift", 0) or 0)
     if not n:
-        return arrays
-    return tuple(None if x is None else pyrb.pitch_shift(x, SR, n).astype(np.float32) for x in arrays)
+        return wav, voc, inst
+    if voc is None or inst is None:
+        return pyrb.pitch_shift(wav, SR, n).astype(np.float32), voc, inst
+    # Shift both stems in one pass so they stay in phase, and rebuild the mix from them.
+    total = voc + inst
+    g = float(np.clip(np.sum(wav * total) / max(float(np.sum(total ** 2)), 1e-9), 0.7, 1.4))
+    both = pyrb.pitch_shift(np.hstack([voc, inst]) * g, SR, n).astype(np.float32)
+    voc, inst = both[:, :2], both[:, 2:]
+    return voc + inst, voc, inst
 
 
 def effective_bpm(meta: dict, bpm_factor: float = 1.0) -> float:
@@ -252,8 +259,7 @@ def choose_auto_mode(
     cam_b: str,
     has_stems_pair: bool = False,
 ) -> str:
-    matched = effective_bpm_ratio(bpm_a, bpm_b)[1]
-    if has_stems_pair and abs(matched - bpm_a) / max(bpm_a, 1.0) <= 0.12:
+    if has_stems_pair and abs(bpm_b - bpm_a) / max(bpm_a, 1.0) <= 0.12:
         return "smooth"
     _, matched_b = effective_bpm_ratio(bpm_a, bpm_b)
     diff = abs(matched_b - bpm_a) / max(bpm_a, 1.0)
@@ -639,7 +645,14 @@ def render_transition(
             if done:
                 return done
         # No stems, or tempos too far apart to lock: a plain echo or blend instead.
-        base = "cut" if abs(bpm_b * (1 / rate_b if rate_b else 1) - bpm_a) / bpm_a > 0.12 else "blend"
+        if abs(bpm_b - bpm_a) / bpm_a > 0.12:
+            base = "cut"
+        elif has_stems_a:
+            base = "stem_swap"  # keeps the two singers apart
+        else:
+            base = "blend"
+            ov_len = min(ov_len, int(8 * beat_a * SR))  # no stems: keep the double vocals short
+            b_raw_len = min(max(1, int(round(ov_len * rate_b))), len(wav_b) - in_idx - 1)
 
     # Tiny safety fallback
     if ov_len < 1024 or b_raw_len < 1024:
@@ -949,7 +962,8 @@ def _prepare_gap(plan: dict, gap_idx: int) -> dict:
     out_voc = vocal_band_rms(wa, out_t - beat_a, out_t + 0.15 * beat_a, va)
     in_voc = vocal_band_rms(wb, in_t, in_t + 2.0 * beat_b, vb)
 
-    ga, gb = track_gain(Path(ma["wav"])), track_gain(Path(mb["wav"]))
+    ga = track_gain(Path(ma["wav"]), *resolve_marks(ea, ma, wa, va))
+    gb = track_gain(Path(mb["wav"]), *resolve_marks(eb, mb, wb, vb))
     wa, va, ia = (None if x is None else x * ga for x in (wa, va, ia))
     wb, vb, ib = (None if x is None else x * gb for x in (wb, vb, ib))
 
@@ -1069,12 +1083,13 @@ MIX_LUFS = -14.0
 _LUFS_CACHE: dict[tuple, float] = {}
 
 
-def measure_lufs(wav_path: Path) -> float:
+def measure_lufs(wav_path: Path, start: float = 0.0, end: float | None = None) -> float:
     st = Path(wav_path).stat()
-    key = (str(wav_path), st.st_size, st.st_mtime_ns)
+    key = (str(wav_path), st.st_size, st.st_mtime_ns, start, end)
     if key not in _LUFS_CACHE:
         res = subprocess.run(
-            ["ffmpeg", "-hide_banner", "-nostats", "-i", str(wav_path),
+            ["ffmpeg", "-hide_banner", "-nostats", "-ss", f"{start:.3f}",
+             *([] if end is None else ["-t", f"{end - start:.3f}"]), "-i", str(wav_path),
              "-af", "ebur128=framelog=quiet", "-f", "null", "-"],
             check=True, capture_output=True, text=True,
         )
@@ -1083,9 +1098,9 @@ def measure_lufs(wav_path: Path) -> float:
     return _LUFS_CACHE[key]
 
 
-def track_gain(wav_path: Path) -> float:
-    """Linear gain that brings a whole track to TRACK_LUFS (silence is left alone)."""
-    lufs = measure_lufs(wav_path)
+def track_gain(wav_path: Path, in_t: float, out_t: float) -> float:
+    """Linear gain that brings the part being played to TRACK_LUFS (silence is left alone)."""
+    lufs = measure_lufs(wav_path, round(in_t, 3), round(out_t, 3))
     if lufs <= -60.0:
         return 1.0
     return float(10.0 ** (np.clip(TRACK_LUFS - lufs, -12.0, 9.0) / 20.0))
@@ -1103,7 +1118,7 @@ def encode_output(raw_wav: Path, final_out: Path) -> None:
     subprocess.run(
         [
             "ffmpeg", "-y", "-v", "error", "-i", str(raw_wav),
-            "-af", f"volume={gain_db:.2f}dB,alimiter=limit=0.79:level=disabled",
+            "-af", f"volume={gain_db:.2f}dB,alimiter=limit=0.7:level=disabled",
             "-ar", str(SR), *codec, str(final_out),
         ],
         check=True,
@@ -1124,7 +1139,7 @@ def export_full_mix(plan: dict, output_name: str = "my_krnb_mix.m4a") -> dict:
         factor = float(e.get("bpm_factor", 1.0))
         in_t, out_t = resolve_marks(e, m, w, voc)
         w, voc, inst = shift_key(e, w, voc, inst)
-        g = track_gain(Path(m["wav"]))
+        g = track_gain(Path(m["wav"]), in_t, out_t)
         w, voc, inst = (None if x is None else x * g for x in (w, voc, inst))
         return e, m, w, voc, inst, effective_bpm(m, factor), in_t, out_t
 
