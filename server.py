@@ -140,7 +140,8 @@ def load_plan() -> dict:
         plan["tracks"] = [t for t in plan.get("tracks", []) if t.get("id") in metas]
         return plan
     plan = {"tracks": [default_entry(m) for m in metas.values()]}
-    write_plan_file(PLAN_PATH, plan)
+    if metas:
+        write_plan_file(PLAN_PATH, plan)
     return plan
 
 
@@ -153,7 +154,8 @@ def save_plan(plan: dict) -> None:
         for i, old in enumerate(json.loads(PLAN_PATH.read_text()).get("tracks", [])):
             if old.get("id") not in metas and old.get("id") not in have:
                 tracks.insert(min(i, len(tracks)), old)
-    write_plan_file(PLAN_PATH, {"tracks": tracks})
+    if tracks or PLAN_PATH.exists():
+        write_plan_file(PLAN_PATH, {"tracks": tracks})
 
 
 def _config_payload() -> dict:
@@ -358,9 +360,15 @@ def ai_mix_director(req: AIMixRequest):
     if len(metas) < 2:
         raise HTTPException(status_code=400, detail="Analyze at least 2 tracks first.")
     # Direct the tracks in the current playlist, not the whole library.
-    in_plan = {t["id"] for t in load_plan()["tracks"]}
+    current = load_plan()["tracks"]
+    in_plan = {t["id"] for t in current}
+    shifts = {t["id"]: int(t["key_shift"]) for t in current if t.get("key_shift")}
     if len(in_plan) >= 2:
         metas = {tid: m for tid, m in metas.items() if tid in in_plan}
+    metas = {
+        tid: {**m, "camelot": shift_camelot(m["camelot"], shifts[tid])} if tid in shifts else m
+        for tid, m in metas.items()
+    }
     try:
         if req.engine == "claude":
             result = run_claude_director(
@@ -379,6 +387,9 @@ def ai_mix_director(req: AIMixRequest):
     except Exception as e:
         raise HTTPException(status_code=400, detail=str(e))
 
+    for t in result["tracks"]:
+        if t["id"] in shifts:
+            t["key_shift"] = shifts[t["id"]]
     plan = {"tracks": result["tracks"]}
     snapshot()
     save_plan(plan)

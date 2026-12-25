@@ -1036,6 +1036,7 @@ function getOrCreateCard(track) {
   };
 
   const refresh = (t) => {
+    keySel.value = String(t.key_shift || 0);
     const cm = metas[tid];
     const idx = plan.tracks.findIndex((x) => x.id === tid);
     num.textContent = String(idx + 1).padStart(2, '0');

@@ -37,5 +37,6 @@ Open `http://127.0.0.1:8000` to:
 ### Headless CLI
 
 ```bash
+# mix_plan.json is created when you first open the web studio after analyzing
 python engine.py mix_plan.json --previews --output my_krnb_mix.m4a
 ```

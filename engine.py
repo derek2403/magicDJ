@@ -902,7 +902,11 @@ def auto_order_tracks(entries: list[dict], metas: dict[str, dict]) -> list[dict]
             cbpm = bpm_of(cand)
             _, matched = effective_bpm_ratio(cur_bpm, cbpm)
             bpm_pct = abs(matched - cur_bpm) / max(cur_bpm, 1.0) * 100.0
-            key_pen = 0.0 if is_harmonic(cur_m["camelot"], cm["camelot"]) else 8.0
+            harmonic = is_harmonic(
+                shift_camelot(cur_m["camelot"], int(cur.get("key_shift", 0) or 0)),
+                shift_camelot(cm["camelot"], int(cand.get("key_shift", 0) or 0)),
+            )
+            key_pen = 0.0 if harmonic else 8.0
             same_artist = (
                 cur_m.get("artist")
                 and cur_m["artist"].lower() == cm.get("artist", "").lower()
@@ -1226,6 +1230,8 @@ def main():
     ap.add_argument("--output", default="my_krnb_mix.m4a", help="Filename inside out/")
     args = ap.parse_args()
 
+    if not Path(args.plan).exists():
+        ap.error(f"{args.plan} not found. Start the web studio and open it once after analyzing to create it.")
     plan = json.loads(Path(args.plan).read_text())
     known = load_all_meta()
     for e in [t for t in plan["tracks"] if t.get("id") not in known and not t.get("file")]:
