@@ -1,0 +1,16 @@
+torch
+torchaudio
+tqdm
+einops
+soxr
+rotary-embedding-torch
+beat-this
+librosa
+soundfile
+numpy
+scipy
+pyrubberband
+demucs-mlx
+anthropic
+fastapi
+uvicorn[standard]
