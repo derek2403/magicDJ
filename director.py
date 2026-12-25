@@ -339,10 +339,14 @@ def run_claude_director(
         },
     }
 
-    chosen_model = (model or os.getenv("ANTHROPIC_MODEL", "claude-opus-5-6")).strip()
+    chosen_model = (model or os.getenv("ANTHROPIC_MODEL", "claude-haiku-5-5")).strip()
     client = anthropic.Anthropic(api_key=key)
     # Current models reject a forced tool_choice; the system prompt asks for the call.
-    # Streaming avoids timeouts on long plans, and fallbacks retry a declined request.
+    # Streaming avoids timeouts on long plans. Larger models can also retry a declined
+    # request on a fallback model; Haiku has no server-side fallback.
+    fallback = {} if "haiku" in chosen_model else {
+        "betas": ["server-side-fallback-2026-07-01"], "fallbacks": "default",
+    }
     with client.beta.messages.stream(
         model=chosen_model,
         max_tokens=32000,
@@ -350,8 +354,7 @@ def run_claude_director(
         tools=[{**tool_schema, "eager_input_streaming": True}],
         tool_choice={"type": "auto"},
         output_config={"effort": "high"},
-        betas=["server-side-fallback-2026-07-01"],
-        fallbacks="default",
+        **fallback,
         messages=[{"role": "user", "content": user_msg}],
     ) as stream:
         resp = stream.get_final_message()

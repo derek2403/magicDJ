@@ -1,6 +1,6 @@
 # magicDJ Studio
 
-Local Rough-Marker → Smart-Cut Mixtape Studio powered by `CPJKU/beat_this` (beats + downbeats on MPS), `demucs-mlx` (Apple Silicon MLX vocals/instrumental stems), `librosa` (Camelot key + section detection), a modular stereo DSP FX rack, optional Claude API Mix Director, FastAPI, and `wavesurfer.js` v7.
+Local Rough-Marker → Smart-Cut Mixtape Studio powered by `CPJKU/beat_this` (beats + downbeats on MPS), `demucs-mlx` (Apple Silicon MLX vocals/instrumental stems), `librosa` (Camelot key + section detection), a modular stereo DSP FX rack, optional Claude API Mix Director (Claude Haiku 5.5 by default; set `ANTHROPIC_MODEL=claude-sonnet-5-6` for Sonnet), FastAPI, and `wavesurfer.js` v7.
 
 ## Quick Start
 
