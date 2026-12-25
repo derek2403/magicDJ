@@ -1129,7 +1129,8 @@ function buildGapCard(idx) {
   const diffPct = Math.abs(matched - ba) / Math.max(ba, 1) * 100;
   const harm = camelotMatch(ma.camelot, mb.camelot);
   const key = `${ta.id}->${tb.id}`;
-  ta.fx = getEffectiveFx(ta);
+  // Display copy only: written back to the plan when the user edits the rack.
+  const fx = getEffectiveFx(ta);
 
   const wrap = document.createElement('div'); wrap.className = 'bridge-wrap';
   const box = document.createElement('div'); box.className = 'gap-card';
@@ -1207,9 +1208,10 @@ function buildGapCard(idx) {
   config.base_modes.forEach((bm) => {
     const b = document.createElement('button');
     b.textContent = bm;
-    b.className = ta.fx.base === bm ? 'active' : '';
+    b.className = fx.base === bm ? 'active' : '';
     b.addEventListener('click', () => {
-      ta.fx.base = bm;
+      fx.base = bm;
+      ta.fx = fx;
       ta.transition = 'custom';
       activeModeP.textContent = 'custom';
       scheduleSave(); renderTimeline();
@@ -1224,10 +1226,11 @@ function buildGapCard(idx) {
   fxRow.appendChild(fxLbl);
   FX_TOGGLES.forEach(([k, label]) => {
     const b = document.createElement('button');
-    b.className = `fx-toggle ${ta.fx[k] ? 'on' : ''}`;
-    b.textContent = ta.fx[k] ? `✓ ${label}` : `+ ${label}`;
+    b.className = `fx-toggle ${fx[k] ? 'on' : ''}`;
+    b.textContent = fx[k] ? `✓ ${label}` : `+ ${label}`;
     b.addEventListener('click', () => {
-      ta.fx[k] = !ta.fx[k];
+      fx[k] = !fx[k];
+      ta.fx = fx;
       ta.transition = 'custom';
       activeModeP.textContent = 'custom';
       scheduleSave(); renderTimeline();
@@ -1242,15 +1245,15 @@ function buildGapCard(idx) {
   [1, 2, 4, 8].forEach((n) => {
     const o = document.createElement('option'); o.value = n; o.textContent = `Loop: ${n} beat${n > 1 ? 's' : ''}`; loopSel.appendChild(o);
   });
-  loopSel.value = String(ta.fx.loop_beats || 4);
-  loopSel.addEventListener('change', () => { ta.fx.loop_beats = Number(loopSel.value); ta.transition = 'custom'; scheduleSave(); });
+  loopSel.value = String(fx.loop_beats || 4);
+  loopSel.addEventListener('change', () => { fx.loop_beats = Number(loopSel.value); ta.fx = fx; ta.transition = 'custom'; scheduleSave(); });
 
   const delSel = document.createElement('select'); delSel.className = 'sm';
   config.delay_divs.forEach((d) => {
     const o = document.createElement('option'); o.value = d; o.textContent = `Delay: ${DELAY_LABELS[d] || d}`; delSel.appendChild(o);
   });
-  delSel.value = ta.fx.delay_div || 'dotted8';
-  delSel.addEventListener('change', () => { ta.fx.delay_div = delSel.value; ta.transition = 'custom'; scheduleSave(); });
+  delSel.value = fx.delay_div || 'dotted8';
+  delSel.addEventListener('change', () => { fx.delay_div = delSel.value; ta.fx = fx; ta.transition = 'custom'; scheduleSave(); });
 
   const beatSel = document.createElement('select'); beatSel.className = 'sm';
   [4, 8, 16, 32].forEach((n) => {
@@ -1268,12 +1271,13 @@ function buildGapCard(idx) {
 
   const mixWrap = document.createElement('label'); mixWrap.className = 'fx-slider';
   const mixVal = document.createElement('span'); mixVal.style.fontFamily = 'var(--mono)';
-  mixVal.textContent = `FX ${Math.round((ta.fx.fx_mix ?? 0.65) * 100)}%`;
+  mixVal.textContent = `FX ${Math.round((fx.fx_mix ?? 0.65) * 100)}%`;
   const mixSl = document.createElement('input');
   mixSl.type = 'range'; mixSl.min = '0'; mixSl.max = '100';
-  mixSl.value = String(Math.round((ta.fx.fx_mix ?? 0.65) * 100));
+  mixSl.value = String(Math.round((fx.fx_mix ?? 0.65) * 100));
   mixSl.addEventListener('input', () => {
-    ta.fx.fx_mix = Number(mixSl.value) / 100;
+    fx.fx_mix = Number(mixSl.value) / 100;
+    ta.fx = fx;
     mixVal.textContent = `FX ${mixSl.value}%`;
   });
   mixSl.addEventListener('change', () => { ta.transition = 'custom'; scheduleSave(); });

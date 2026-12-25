@@ -31,7 +31,6 @@ from engine import (
     PREVIEW_DIR,
     auto_order_tracks,
     export_full_mix,
-    normalize_fx,
     render_previews_for_gap,
     render_single_preview,
 )
@@ -76,7 +75,6 @@ def default_entry(meta: dict) -> dict:
         "beats": 8,
         "bpm_factor": 1.0,
         "transition": "auto",
-        "fx": normalize_fx(None, "bass_swap"),
     }
 
 

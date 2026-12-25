@@ -923,9 +923,7 @@ def render_single_preview(plan: dict, gap_idx: int) -> dict:
     ea = ctx["ea"]
     req = ea.get("transition", "auto")
     mode = ctx["auto_mode"] if req == "auto" else req
-    fx_ov = ea.get("fx") if (req == "custom" or isinstance(ea.get("fx"), dict)) else None
-    if req in PRESET_FX and req != "custom":
-        fx_ov = PRESET_FX[req] if not ea.get("fx") else ea["fx"]
+    fx_ov = ea.get("fx") if req != "auto" and isinstance(ea.get("fx"), dict) else None
 
     tr, a_pre, b_post = render_transition(
         mode, ctx["wa"], ctx["wb"], ctx["bpm_a"], ctx["bpm_b"],
@@ -1059,7 +1057,7 @@ def export_full_mix(plan: dict, output_name: str = "my_krnb_mix.m4a") -> dict:
             choose_auto_mode(bpm_a, ma["camelot"], bpm_b, mb["camelot"], va is not None)
             if req == "auto" else req
         )
-        fx_ov = ea.get("fx") if isinstance(ea.get("fx"), dict) else None
+        fx_ov = ea.get("fx") if req != "auto" and isinstance(ea.get("fx"), dict) else None
         beats_ov = int(ea.get("beats", 8))
 
         tr, a_pre, b_post = render_transition(
