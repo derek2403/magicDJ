@@ -6,9 +6,11 @@ import time
 import unicodedata
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from urllib.parse import urlsplit
 
-from fastapi import FastAPI, HTTPException, Query
-from fastapi.responses import FileResponse
+from fastapi import FastAPI, HTTPException, Query, Request
+from fastapi.middleware.trustedhost import TrustedHostMiddleware
+from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel
 
 from analyze import (
@@ -48,6 +50,20 @@ DEFAULT_FOLDER = "/Users/derek/Desktop/music"
 _STEM_EXECUTOR = ThreadPoolExecutor(max_workers=1)
 
 app = FastAPI(title="magicDJ")
+
+
+@app.middleware("http")
+async def reject_cross_site(request: Request, call_next):
+    """Block other websites from driving the local API."""
+    origin = request.headers.get("origin")
+    if request.method not in ("GET", "HEAD", "OPTIONS") and origin:
+        if urlsplit(origin).netloc != request.headers.get("host"):
+            return JSONResponse({"detail": "Cross-site request blocked"}, status_code=403)
+    return await call_next(request)
+
+
+# Rejects other host names, which is how DNS rebinding reaches a local server.
+app.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost"])
 
 
 class ScanRequest(BaseModel):

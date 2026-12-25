@@ -21,6 +21,7 @@ Open `http://127.0.0.1:8000` to:
 - Pick from 17 categorized presets (*Clean Blends*, *Loop + FX*, *FX Cuts*, *Stem FX*) or expand the **Modular FX Rack** (`blend`, `loop`, `loop_roll`, `stem_swap`, `brake`, `backspin`, `cut` + stackable HPF sweep, underwater LPF, ping-pong echo, reverb wash, stutter gate, breath gap, vocal echo-out)
 - Preview your exact custom FX combo or an 8-preset parallel audition pack
 - Run **✦ AI Mix Director** (Local Smart Director for free, or Claude API when `ANTHROPIC_API_KEY` is provided)
+- Save named **playlists** (stored in `playlists/`), undo an auto-order or AI mix, and export each playlist to its own `out/<name>.m4a`
 - Export a loudness-normalized 256 kbps AAC `.m4a` mix + `out/tracklist.txt` under Apple Music's 200 MB Sync Library cap
 
 ### Headless CLI
