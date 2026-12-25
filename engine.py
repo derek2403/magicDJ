@@ -1132,7 +1132,9 @@ def export_full_mix(plan: dict, output_name: str = "my_krnb_mix.m4a") -> dict:
     raw_wav.unlink(missing_ok=True)
 
     tl_text = "\n".join(tracklist) + "\n"
-    (OUT_DIR / "tracklist.txt").write_text(tl_text)
+    stem = final_out.stem
+    tl_name = "tracklist.txt" if stem == "my_krnb_mix" else f"{stem}.tracklist.txt"
+    (OUT_DIR / tl_name).write_text(tl_text)
 
     size_mb = final_out.stat().st_size / (1024 * 1024)
     return {

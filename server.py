@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Local FastAPI studio backend for magicDJ."""
 import json
+import re
 import time
+import unicodedata
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -36,6 +38,9 @@ from engine import (
 )
 
 PLAN_PATH = BASE_DIR / "mix_plan.json"
+PLAYLIST_DIR = BASE_DIR / "playlists"
+HISTORY_DIR = BASE_DIR / "cache" / "history"
+HISTORY_KEEP = 20
 STATIC_DIR = BASE_DIR / "static"
 DEFAULT_FOLDER = "/Users/derek/Desktop/music"
 
@@ -53,6 +58,12 @@ class ScanRequest(BaseModel):
 
 class PlanPayload(BaseModel):
     tracks: list[dict]
+    name: str | None = None
+
+
+class PlaylistRequest(BaseModel):
+    name: str
+    tracks: list[dict] | None = None
 
 
 class AIMixRequest(BaseModel):
@@ -78,6 +89,31 @@ def default_entry(meta: dict) -> dict:
     }
 
 
+def write_plan_file(path: Path, plan: dict) -> None:
+    """Write via a temp file so a reader never sees half a plan."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f".{path.name}.{time.time_ns()}.tmp")
+    tmp.write_text(json.dumps(plan, indent=2))
+    tmp.replace(path)
+
+
+def clean_name(name: str) -> str:
+    s = re.sub(r"[^\w \-]", "", unicodedata.normalize("NFC", name or "")).strip()[:60]
+    if not s:
+        raise HTTPException(status_code=400, detail="Playlist name needs letters or numbers.")
+    return s
+
+
+def snapshot() -> None:
+    """Keep a copy of the current plan so the next change can be undone."""
+    if not PLAN_PATH.exists():
+        return
+    HISTORY_DIR.mkdir(parents=True, exist_ok=True)
+    (HISTORY_DIR / f"{time.time_ns()}.json").write_text(PLAN_PATH.read_text())
+    for old in sorted(HISTORY_DIR.glob("*.json"))[:-HISTORY_KEEP]:
+        old.unlink()
+
+
 def load_plan() -> dict:
     metas = load_all_meta()
     if PLAN_PATH.exists():
@@ -85,12 +121,20 @@ def load_plan() -> dict:
         plan["tracks"] = [t for t in plan.get("tracks", []) if t.get("id") in metas]
         return plan
     plan = {"tracks": [default_entry(m) for m in metas.values()]}
-    PLAN_PATH.write_text(json.dumps(plan, indent=2))
+    write_plan_file(PLAN_PATH, plan)
     return plan
 
 
 def save_plan(plan: dict) -> None:
-    PLAN_PATH.write_text(json.dumps(plan, indent=2))
+    """Save the plan, keeping entries whose files are temporarily unavailable."""
+    tracks = list(plan["tracks"])
+    if PLAN_PATH.exists():
+        metas = load_all_meta()
+        have = {t.get("id") for t in tracks}
+        for i, old in enumerate(json.loads(PLAN_PATH.read_text()).get("tracks", [])):
+            if old.get("id") not in metas and old.get("id") not in have:
+                tracks.insert(min(i, len(tracks)), old)
+    write_plan_file(PLAN_PATH, {"tracks": tracks})
 
 
 def _config_payload() -> dict:
@@ -144,6 +188,41 @@ def update_plan(payload: PlanPayload):
     plan = {"tracks": payload.tracks}
     save_plan(plan)
     return {"ok": True}
+
+
+@app.get("/api/playlists")
+def list_playlists():
+    names = sorted(p.stem for p in PLAYLIST_DIR.glob("*.json")) if PLAYLIST_DIR.exists() else []
+    return {"playlists": names, "can_undo": any(HISTORY_DIR.glob("*.json"))}
+
+
+@app.post("/api/playlists/save")
+def save_playlist(req: PlaylistRequest):
+    name = clean_name(req.name)
+    if req.tracks is not None:
+        save_plan({"tracks": req.tracks})
+    write_plan_file(PLAYLIST_DIR / f"{name}.json", json.loads(PLAN_PATH.read_text()))
+    return {"name": name}
+
+
+@app.post("/api/playlists/load")
+def load_playlist(req: PlaylistRequest):
+    path = PLAYLIST_DIR / f"{clean_name(req.name)}.json"
+    if not path.exists():
+        raise HTTPException(status_code=404, detail="Playlist not found")
+    snapshot()
+    write_plan_file(PLAN_PATH, json.loads(path.read_text()))
+    return {"plan": load_plan()}
+
+
+@app.post("/api/undo")
+def undo():
+    history = sorted(HISTORY_DIR.glob("*.json"))
+    if not history:
+        raise HTTPException(status_code=400, detail="Nothing to undo.")
+    write_plan_file(PLAN_PATH, json.loads(history[-1].read_text()))
+    history[-1].unlink()
+    return {"plan": load_plan()}
 
 
 @app.post("/api/scan")
@@ -231,6 +310,7 @@ def reorder_tracks(payload: PlanPayload):
     metas = load_all_meta()
     ordered = auto_order_tracks(payload.tracks, metas)
     plan = {"tracks": ordered}
+    snapshot()
     save_plan(plan)
     return {"plan": plan}
 
@@ -240,6 +320,10 @@ def ai_mix_director(req: AIMixRequest):
     metas = load_all_meta()
     if len(metas) < 2:
         raise HTTPException(status_code=400, detail="Analyze at least 2 tracks first.")
+    # Direct the tracks in the current playlist, not the whole library.
+    in_plan = {t["id"] for t in load_plan()["tracks"]}
+    if len(in_plan) >= 2:
+        metas = {tid: m for tid, m in metas.items() if tid in in_plan}
     try:
         if req.engine == "claude":
             result = run_claude_director(
@@ -259,6 +343,7 @@ def ai_mix_director(req: AIMixRequest):
         raise HTTPException(status_code=400, detail=str(e))
 
     plan = {"tracks": result["tracks"]}
+    snapshot()
     save_plan(plan)
     return {
         "plan": plan,
@@ -321,7 +406,8 @@ def run_export(payload: PlanPayload):
     plan = {"tracks": payload.tracks}
     save_plan(plan)
     try:
-        res = export_full_mix(plan, "my_krnb_mix.m4a")
+        output = f"{clean_name(payload.name)}.m4a" if payload.name else "my_krnb_mix.m4a"
+        res = export_full_mix(plan, output)
     except Exception as e:
         raise HTTPException(status_code=400, detail=str(e))
     res["url"] = f"/api/export-file/{res['filename']}?t={int(time.time() * 1000)}"

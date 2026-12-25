@@ -469,6 +469,9 @@
       <span id="stemCountPill" class="pill mono">0/0 stems</span>
     </div>
     <span class="spacer"></span>
+    <select id="playlistSel" class="sm" title="Saved playlists"></select>
+    <button id="savePlaylistBtn" title="Save this track order and its settings">Save Playlist</button>
+    <button id="undoBtn" title="Undo the last auto-order, AI mix or playlist load" disabled>Undo</button>
     <button id="libraryToggleBtn" title="Scan folder & extract stems">+ Library</button>
     <button id="orderBtn" title="Sort by BPM + Camelot key">Auto-Order</button>
     <button id="aiOpenBtn" class="hero-ai">✦ AI Mix Director</button>
@@ -1428,7 +1431,7 @@ async function doExport() {
     const res = await fetch('/api/export', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(plan),
+      body: JSON.stringify({ ...plan, name: currentPlaylist || null }),
     });
     const data = await res.json();
     if (!res.ok) throw new Error(data.detail || 'Export failed');
@@ -1458,7 +1461,63 @@ async function init() {
   }
   renderTimeline();
   showExport(data.last_export);
+  refreshPlaylists();
 }
+
+// Playlists and undo
+let currentPlaylist = localStorage.getItem('magicdj.playlist') || '';
+
+async function postJson(url, body) {
+  clearTimeout(saveTimer);
+  const res = await fetch(url, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body || {}),
+  });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.detail || 'Request failed');
+  return data;
+}
+
+async function refreshPlaylists() {
+  const data = await (await fetch('/api/playlists')).json();
+  const sel = $('playlistSel');
+  if (!data.playlists.includes(currentPlaylist)) currentPlaylist = '';
+  sel.innerHTML = '';
+  [['', 'Unsaved mix'], ...data.playlists.map((n) => [n, n])].forEach(([value, label]) => {
+    const o = document.createElement('option'); o.value = value; o.textContent = label; sel.appendChild(o);
+  });
+  sel.value = currentPlaylist;
+  $('undoBtn').disabled = !data.can_undo;
+}
+
+$('playlistSel').addEventListener('change', async () => {
+  const name = $('playlistSel').value;
+  try {
+    if (name) await postJson('/api/playlists/load', { name });
+    localStorage.setItem('magicdj.playlist', name);
+    location.reload();
+  } catch (e) { toast(e.message, 'err'); }
+});
+
+$('savePlaylistBtn').addEventListener('click', async () => {
+  const name = window.prompt('Playlist name', currentPlaylist);
+  if (!name) return;
+  try {
+    const data = await postJson('/api/playlists/save', { name, tracks: plan.tracks });
+    currentPlaylist = data.name;
+    localStorage.setItem('magicdj.playlist', currentPlaylist);
+    await refreshPlaylists();
+    toast(`Saved playlist "${currentPlaylist}"`, 'ok');
+  } catch (e) { toast(e.message, 'err'); }
+});
+
+$('undoBtn').addEventListener('click', async () => {
+  try {
+    await postJson('/api/undo');
+    location.reload();
+  } catch (e) { toast(e.message, 'err'); }
+});
 
 // Wire topbar & drawers
 $('libraryToggleBtn').addEventListener('click', () => { $('libraryDrawer').hidden = !$('libraryDrawer').hidden; });
@@ -1514,6 +1573,7 @@ $('orderBtn').addEventListener('click', async () => {
   const data = await res.json();
   plan = data.plan;
   renderTimeline();
+  refreshPlaylists();
   toast('Ordered by BPM + Camelot harmony', 'ok');
 });
 $('exportBtn').addEventListener('click', doExport);
@@ -1575,6 +1635,7 @@ $('aiRunBtn').addEventListener('click', async () => {
     $('aiBackdrop').hidden = true;
     toast(`Applied "${data.mix_title}"`, 'ok');
     setStatus('AI mix plan applied');
+    refreshPlaylists();
   } catch (e) {
     toast(e.message, 'err');
     setStatus('AI error');
