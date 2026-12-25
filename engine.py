@@ -378,6 +378,11 @@ def stretch_to_len(seg: np.ndarray, rate: float, target_len: int) -> np.ndarray:
         out = pyrb.time_stretch(seg, SR, rate)
         if out.ndim == 1:
             out = np.column_stack([out, out])
+    elif len(seg) != target_len:
+        # Tempo gap too small for rubberband: resample so no silence is padded on.
+        src = np.arange(len(seg), dtype=np.float64)
+        pos = np.linspace(0.0, len(seg) - 1, target_len)
+        out = np.column_stack([np.interp(pos, src, seg[:, 0]), np.interp(pos, src, seg[:, 1])])
     else:
         out = seg.copy()
     if len(out) >= target_len:
@@ -761,6 +766,12 @@ def render_transition(
         seg_b = sweep_filter(seg_b, "low", 360.0, 18000.0)
     if fx["stutter_gate"]:
         seg_a = apply_stutter_gate(seg_a, beat_a, mix)
+
+    # Land on B's untouched audio so the hand-off after the overlap is continuous.
+    hand_n = min(int(0.03 * SR), len(seg_b), b_post)
+    if hand_n > 0:
+        g = np.linspace(0.0, 1.0, hand_n, dtype=np.float32)[:, None]
+        seg_b[-hand_n:] = seg_b[-hand_n:] * (1.0 - g) + wav_b[b_post - hand_n:b_post] * g
 
     # Equal-power crossfade + crisp midpoint bass swap
     low_a, high_a = eq_split(seg_a, 220.0)
