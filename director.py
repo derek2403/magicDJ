@@ -339,23 +339,36 @@ def run_claude_director(
         },
     }
 
-    chosen_model = (model or os.getenv("ANTHROPIC_MODEL", "claude-sonnet-4-5")).strip()
+    chosen_model = (model or os.getenv("ANTHROPIC_MODEL", "claude-opus-5-6")).strip()
     client = anthropic.Anthropic(api_key=key)
-    resp = client.messages.create(
+    # Current models reject a forced tool_choice; the system prompt asks for the call.
+    # Streaming avoids timeouts on long plans, and fallbacks retry a declined request.
+    with client.beta.messages.stream(
         model=chosen_model,
-        max_tokens=4096,
+        max_tokens=32000,
         system=system_prompt,
-        tools=[tool_schema],
-        tool_choice={"type": "tool", "name": "save_mix_plan"},
+        tools=[{**tool_schema, "eager_input_streaming": True}],
+        tool_choice={"type": "auto"},
+        output_config={"effort": "high"},
+        betas=["server-side-fallback-2026-07-01"],
+        fallbacks="default",
         messages=[{"role": "user", "content": user_msg}],
-    )
+    ) as stream:
+        resp = stream.get_final_message()
+
+    if resp.stop_reason == "refusal":
+        raise RuntimeError("Claude declined this request.")
+    if resp.stop_reason != "tool_use":
+        # A cut-off or text-only reply must not be saved as a plan.
+        raise RuntimeError(f"Claude did not return a mix plan (stopped: {resp.stop_reason}).")
 
     plan_payload = None
     for block in resp.content:
         if getattr(block, "type", None) == "tool_use" and block.name == "save_mix_plan":
             plan_payload = block.input
             break
-    if not plan_payload or not plan_payload.get("tracks"):
+    tracks_out = plan_payload.get("tracks") if isinstance(plan_payload, dict) else None
+    if not isinstance(tracks_out, list) or not tracks_out or not all(isinstance(t, dict) for t in tracks_out):
         raise RuntimeError("Claude did not return a valid mix plan tool payload.")
 
     guarded = validate_and_guard_plan(plan_payload["tracks"], metas)
