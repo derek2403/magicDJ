@@ -47,7 +47,7 @@ PLAYLIST_DIR = BASE_DIR / "playlists"
 HISTORY_DIR = BASE_DIR / "cache" / "history"
 HISTORY_KEEP = 20
 STATIC_DIR = BASE_DIR / "static"
-DEFAULT_FOLDER = "/Users/derek/Desktop/music"
+DEFAULT_FOLDER = str(Path.home() / "Desktop" / "music")
 
 # Dedicated single-thread executor so MLX Metal streams stay pinned to one thread
 _STEM_EXECUTOR = ThreadPoolExecutor(max_workers=1)

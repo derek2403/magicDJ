@@ -5,11 +5,19 @@ Local Rough-Marker → Smart-Cut Mixtape Studio powered by `CPJKU/beat_this` (be
 ## Quick Start
 
 ```bash
-cd /Users/derek/Developer/magicDJ
+cd magicDJ
+
+# First time only (macOS on Apple Silicon, Python 3.12)
+brew install ffmpeg rubberband
+python3.12 -m venv .venv
+source .venv/bin/activate
+pip install -r requirements.txt
+
+# Every time after
 source .venv/bin/activate
 
 # 1) Pre-analyze tracks + extract Demucs MLX stems + detect sections
-python analyze.py "/Users/derek/Desktop/music" --model final0 --stems
+python analyze.py ~/Desktop/music --model final0 --stems
 
 # 2) Launch the browser studio (optional: export ANTHROPIC_API_KEY=sk-ant-...)
 uvicorn server:app --host 127.0.0.1 --port 8000
@@ -22,6 +30,7 @@ Open `http://127.0.0.1:8000` to:
 - Preview your exact custom FX combo or an 8-preset parallel audition pack
 - Run **✦ AI Mix Director** (Local Smart Director for free, or Claude API when `ANTHROPIC_API_KEY` is provided)
 - Save named **playlists** (stored in `playlists/`), undo an auto-order or AI mix, and export each playlist to its own `out/<name>.m4a`
+- **Auto Highlights**: find each song's hook, order by key and tempo, and join them with the beat-locked **Smooth** transition
 - Export a loudness-normalized 256 kbps AAC `.m4a` mix + `out/tracklist.txt` under Apple Music's 200 MB Sync Library cap
 
 ### Headless CLI
