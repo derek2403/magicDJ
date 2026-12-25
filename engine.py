@@ -13,12 +13,13 @@ import soundfile as sf
 from scipy.signal import butter, fftconvolve, sosfiltfilt
 
 from analyze import SR, load_all_meta, stem_paths, track_id
+from smooth import smooth_transition
 
 BASE_DIR = Path(__file__).resolve().parent
 OUT_DIR = BASE_DIR / "out"
 PREVIEW_DIR = OUT_DIR / "previews"
 
-BASE_MODES = ["blend", "loop", "loop_roll", "stem_swap", "brake", "backspin", "cut"]
+BASE_MODES = ["smooth", "blend", "loop", "loop_roll", "stem_swap", "brake", "backspin", "cut"]
 DELAY_DIVS = {"quarter": 1.0, "dotted8": 0.75, "half": 0.5, "triplet": 1.0 / 3.0}
 
 DEFAULT_FX: dict = {
@@ -40,6 +41,7 @@ PRESET_GROUPS: list[dict] = [
     {
         "group": "Clean Blends",
         "items": [
+            {"id": "smooth", "label": "Smooth", "desc": "Beat-locked stem blend, vocals take turns, tempo eases over"},
             {"id": "bass_swap", "label": "Bass Swap", "desc": "Equal-power blend + midpoint bass swap"},
             {"id": "filter_sweep", "label": "HPF Sweep", "desc": "Track A thins out smoothly via high-pass"},
             {"id": "lpf_underwater", "label": "Underwater LPF", "desc": "A muffles underwater as B opens bright"},
@@ -77,6 +79,7 @@ PRESET_GROUPS: list[dict] = [
 ]
 
 PRESET_FX: dict[str, dict] = {
+    "smooth": {"base": "smooth", "fx_mix": 0.5},
     "bass_swap": {"base": "blend", "fx_mix": 0.5},
     "filter_sweep": {"base": "blend", "hpf_sweep": True, "fx_mix": 0.7},
     "lpf_underwater": {"base": "blend", "lpf_muffle": True, "fx_mix": 0.75},
@@ -217,6 +220,20 @@ def is_harmonic(cam_a: str, cam_b: str) -> bool:
     return diff == 1 and la == lb
 
 
+def shift_camelot(code: str, semitones: int) -> str:
+    """Camelot code after transposing by semitones (one semitone is seven steps)."""
+    num, letter = parse_camelot(code)
+    return f"{(num - 1 + 7 * semitones) % 12 + 1}{letter}"
+
+
+def shift_key(entry: dict, *arrays):
+    """Apply an entry's optional key_shift (semitones, tempo unchanged) to its audio."""
+    n = int(entry.get("key_shift", 0) or 0)
+    if not n:
+        return arrays
+    return tuple(None if x is None else pyrb.pitch_shift(x, SR, n).astype(np.float32) for x in arrays)
+
+
 def effective_bpm(meta: dict, bpm_factor: float = 1.0) -> float:
     return max(40.0, float(meta["bpm"]) * float(bpm_factor or 1.0))
 
@@ -235,6 +252,9 @@ def choose_auto_mode(
     cam_b: str,
     has_stems_pair: bool = False,
 ) -> str:
+    matched = effective_bpm_ratio(bpm_a, bpm_b)[1]
+    if has_stems_pair and abs(matched - bpm_a) / max(bpm_a, 1.0) <= 0.12:
+        return "smooth"
     _, matched_b = effective_bpm_ratio(bpm_a, bpm_b)
     diff = abs(matched_b - bpm_a) / max(bpm_a, 1.0)
     harm = is_harmonic(cam_a, cam_b)
@@ -586,6 +606,9 @@ def render_transition(
     inst_a: np.ndarray | None = None,
     voc_b: np.ndarray | None = None,
     inst_b: np.ndarray | None = None,
+    meta_a: dict | None = None,
+    meta_b: dict | None = None,
+    harmonic: bool = True,
 ) -> tuple[np.ndarray, int, int]:
     """Return (transition_audio, a_pre_cut_sample, b_post_start_sample)."""
     preset_id = mode if mode in PRESET_FX else "bass_swap"
@@ -605,6 +628,18 @@ def render_transition(
 
     has_stems_a = voc_a is not None and inst_a is not None
     has_stems_b = voc_b is not None and inst_b is not None
+
+    if base == "smooth":
+        stems = (voc_a, inst_a, voc_b, inst_b)
+        if meta_a and meta_b and all(x is not None for x in stems):
+            done = smooth_transition(
+                wav_a, voc_a, inst_a, wav_b, voc_b, inst_b, meta_a, meta_b,
+                out_t, in_t, bpm_a, bpm_b, harmonic, beats=beats_ov, min_a_start=floor_a,
+            )
+            if done:
+                return done
+        # No stems, or tempos too far apart to lock: a plain echo or blend instead.
+        base = "cut" if abs(bpm_b * (1 / rate_b if rate_b else 1) - bpm_a) / bpm_a > 0.12 else "blend"
 
     # Tiny safety fallback
     if ov_len < 1024 or b_raw_len < 1024:
@@ -874,6 +909,11 @@ def resolve_marks(entry: dict, meta: dict, wav: np.ndarray, voc: np.ndarray | No
     win = int(entry.get("window_bars", 2))
     r_in = parse_time(entry.get("rough_in"))
     r_out = parse_time(entry.get("rough_out"))
+    if entry.get("exact") and r_in is not None and r_out is not None:
+        downs = meta.get("downbeats") or [r_in, r_out]
+        near = lambda t: min(downs, key=lambda d: abs(d - t))
+        # Highlight marks are already on phrase boundaries: don't move them.
+        return tuple(near(t) if abs(near(t) - t) < 0.25 else t for t in (r_in, r_out))
     in_t = snap_downbeat(
         meta, wav, r_in if r_in is not None else float(meta.get("suggested_in", 0.0)),
         win, "in", factor, voc,
@@ -913,11 +953,16 @@ def _prepare_gap(plan: dict, gap_idx: int) -> dict:
     wa, va, ia = (None if x is None else x * ga for x in (wa, va, ia))
     wb, vb, ib = (None if x is None else x * gb for x in (wb, vb, ib))
 
+    wa, va, ia = shift_key(ea, wa, va, ia)
+    wb, vb, ib = shift_key(eb, wb, vb, ib)
+    cam_a = shift_camelot(ma["camelot"], int(ea.get("key_shift", 0) or 0))
+    cam_b = shift_camelot(mb["camelot"], int(eb.get("key_shift", 0) or 0))
+
     _, matched_b = effective_bpm_ratio(bpm_a, bpm_b)
     diff_pct = round(abs(matched_b - bpm_a) / max(bpm_a, 1.0) * 100.0, 1)
-    harm = is_harmonic(ma["camelot"], mb["camelot"])
+    harm = is_harmonic(cam_a, cam_b)
     has_stems_pair = va is not None and ia is not None
-    auto_mode = choose_auto_mode(bpm_a, ma["camelot"], bpm_b, mb["camelot"], has_stems_pair)
+    auto_mode = choose_auto_mode(bpm_a, cam_a, bpm_b, cam_b, has_stems_pair)
 
     return {
         "ea": ea, "eb": eb, "ma": ma, "mb": mb,
@@ -944,6 +989,7 @@ def render_single_preview(plan: dict, gap_idx: int) -> dict:
         ctx["out_t"], ctx["in_t"], beats_ov=ctx["beats_ov"],
         fx_override=fx_ov,
         voc_a=ctx["va"], inst_a=ctx["ia"], voc_b=ctx["vb"], inst_b=ctx["ib"],
+            meta_a=ctx["ma"], meta_b=ctx["mb"], harmonic=ctx["harmonic"],
     )
     lead = ctx["wa"][max(0, a_pre - 4 * SR):a_pre]
     tail = ctx["wb"][b_post:min(len(ctx["wb"]), b_post + 4 * SR)]
@@ -986,6 +1032,7 @@ def render_previews_for_gap(plan: dict, gap_idx: int, modes: list[str] | None = 
             mode, ctx["wa"], ctx["wb"], ctx["bpm_a"], ctx["bpm_b"],
             ctx["out_t"], ctx["in_t"], beats_ov=ctx["beats_ov"],
             voc_a=ctx["va"], inst_a=ctx["ia"], voc_b=ctx["vb"], inst_b=ctx["ib"],
+            meta_a=ctx["ma"], meta_b=ctx["mb"], harmonic=ctx["harmonic"],
         )
         lead = ctx["wa"][max(0, a_pre - 4 * SR):a_pre]
         tail = ctx["wb"][b_post:min(len(ctx["wb"]), b_post + 4 * SR)]
@@ -1076,6 +1123,7 @@ def export_full_mix(plan: dict, output_name: str = "my_krnb_mix.m4a") -> dict:
         voc, inst = _load_stems_for(m)
         factor = float(e.get("bpm_factor", 1.0))
         in_t, out_t = resolve_marks(e, m, w, voc)
+        w, voc, inst = shift_key(e, w, voc, inst)
         g = track_gain(Path(m["wav"]))
         w, voc, inst = (None if x is None else x * g for x in (w, voc, inst))
         return e, m, w, voc, inst, effective_bpm(m, factor), in_t, out_t
@@ -1093,8 +1141,10 @@ def export_full_mix(plan: dict, output_name: str = "my_krnb_mix.m4a") -> dict:
         ea, ma, wa, va, ia, bpm_a, _, out_t = cur
         _, mb, wb, vb, ib, bpm_b, in_t, _ = nxt
         req = ea.get("transition", "auto")
+        cam_a = shift_camelot(ma["camelot"], int(ea.get("key_shift", 0) or 0))
+        cam_b = shift_camelot(mb["camelot"], int(nxt[0].get("key_shift", 0) or 0))
         mode = (
-            choose_auto_mode(bpm_a, ma["camelot"], bpm_b, mb["camelot"], va is not None)
+            choose_auto_mode(bpm_a, cam_a, bpm_b, cam_b, va is not None)
             if req == "auto" else req
         )
         fx_ov = ea.get("fx") if req != "auto" and isinstance(ea.get("fx"), dict) else None
@@ -1106,6 +1156,7 @@ def export_full_mix(plan: dict, output_name: str = "my_krnb_mix.m4a") -> dict:
             mode, wa, wb, bpm_a, bpm_b, out_t, in_t,
             beats_ov=beats_ov, min_a_start=prev_b_start,
             fx_override=fx_ov, voc_a=va, inst_a=ia, voc_b=vb, inst_b=ib,
+            meta_a=ma, meta_b=mb, harmonic=is_harmonic(cam_a, cam_b),
         )
         if a_pre > prev_b_start:
             body = wa[prev_b_start:a_pre].copy()
