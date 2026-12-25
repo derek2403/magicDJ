@@ -116,10 +116,10 @@ def validate_and_guard_plan(
             factor = 1.0
 
         try:
-            win = int(item.get("window_bars", 6))
-            win = min((4, 6, 8), key=lambda x: abs(x - win))
+            win = int(item.get("window_bars", 2))
+            win = min((1, 2, 4), key=lambda x: abs(x - win))
         except (TypeError, ValueError):
-            win = 6
+            win = 2
 
         try:
             beats = int(item.get("beats", 8))
@@ -197,7 +197,7 @@ def run_local_director(
             "id": m["id"],
             "rough_in": t0,
             "rough_out": t1,
-            "window_bars": 6,
+            "window_bars": 2,
             "beats": 16 if want_chill else 8,
             "bpm_factor": 1.0,
             "transition": "auto",
@@ -309,7 +309,7 @@ def run_claude_director(
                             "rough_in": {"type": "number"},
                             "rough_out": {"type": "number"},
                             "bpm_factor": {"type": "number", "enum": [0.5, 1.0, 2.0]},
-                            "window_bars": {"type": "integer", "enum": [4, 6, 8]},
+                            "window_bars": {"type": "integer", "enum": [1, 2, 4]},
                             "beats": {"type": "integer", "enum": [4, 8, 16, 32]},
                             "transition": {"type": "string", "enum": ["auto", "custom", *ALL_MODES]},
                             "fx": {
@@ -367,7 +367,7 @@ def run_claude_director(
                 "id": tid,
                 "rough_in": m.get("suggested_in", 0.0),
                 "rough_out": m.get("suggested_out", min(float(m["duration"]) - 2.0, 95.0)),
-                "window_bars": 6,
+                "window_bars": 2,
                 "beats": 8,
                 "bpm_factor": 1.0,
                 "transition": "auto",

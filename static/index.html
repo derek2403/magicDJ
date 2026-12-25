@@ -1263,10 +1263,10 @@ function buildGapCard(idx) {
   beatSel.addEventListener('change', () => { ta.beats = Number(beatSel.value); scheduleSave(); });
 
   const winSel = document.createElement('select'); winSel.className = 'sm';
-  [4, 6, 8].forEach((n) => {
-    const o = document.createElement('option'); o.value = n; o.textContent = `Snap: ±${n} bars`; winSel.appendChild(o);
+  [1, 2, 4].forEach((n) => {
+    const o = document.createElement('option'); o.value = n; o.textContent = `Snap: ±${n} bar${n > 1 ? 's' : ''}`; winSel.appendChild(o);
   });
-  winSel.value = String(ta.window_bars || 6);
+  winSel.value = String([1, 2, 4].includes(ta.window_bars) ? ta.window_bars : 2);
   winSel.addEventListener('change', () => { ta.window_bars = Number(winSel.value); scheduleSave(); });
 
   const mixWrap = document.createElement('label'); mixWrap.className = 'fx-slider';

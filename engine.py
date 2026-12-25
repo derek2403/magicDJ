@@ -289,7 +289,7 @@ def snap_downbeat(
     meta: dict,
     wav: np.ndarray,
     rough_t: float,
-    window_bars: int = 6,
+    window_bars: int = 2,
     role: str = "out",
     bpm_factor: float = 1.0,
     vocals_wav: np.ndarray | None = None,
@@ -303,6 +303,9 @@ def snap_downbeat(
     bpm = effective_bpm(meta, bpm_factor)
     beat_dur = 60.0 / bpm
     bar_dur = beat_dur * 4.0
+    # Plans saved with the old 6/8-bar options fall back to the 2-bar default.
+    if window_bars > 4:
+        window_bars = 2
     half_win = max(bar_dur, window_bars * bar_dur)
 
     cands = [d for d in downbeats if (rough_t - half_win) <= d <= (rough_t + half_win)]
@@ -882,7 +885,8 @@ def _prepare_gap(plan: dict, gap_idx: int) -> dict:
     fa = float(ea.get("bpm_factor", 1.0))
     fb = float(eb.get("bpm_factor", 1.0))
     bpm_a, bpm_b = effective_bpm(ma, fa), effective_bpm(mb, fb)
-    win = int(ea.get("window_bars", 6))
+    win = int(ea.get("window_bars", 2))
+    win_b = int(eb.get("window_bars", 2))
     beats_ov = int(ea.get("beats", 8))
 
     rough_out = parse_time(ea.get("rough_out"))
@@ -893,7 +897,7 @@ def _prepare_gap(plan: dict, gap_idx: int) -> dict:
         rough_in = float(mb.get("suggested_in", 0.0))
 
     out_t = snap_downbeat(ma, wa, rough_out, window_bars=win, role="out", bpm_factor=fa, vocals_wav=va)
-    in_t = snap_downbeat(mb, wb, rough_in, window_bars=win, role="in", bpm_factor=fb, vocals_wav=vb)
+    in_t = snap_downbeat(mb, wb, rough_in, window_bars=win_b, role="in", bpm_factor=fb, vocals_wav=vb)
     beat_a = 60.0 / bpm_a
     beat_b = 60.0 / bpm_b
     out_voc = vocal_band_rms(wa, out_t - beat_a, out_t + 0.15 * beat_a, va)
@@ -1029,7 +1033,7 @@ def export_full_mix(plan: dict, output_name: str = "my_krnb_mix.m4a") -> dict:
         w, _ = sf.read(m["wav"], dtype="float32", always_2d=True)
         voc, inst = _load_stems_for(m)
         factor = float(e.get("bpm_factor", 1.0))
-        win = int(e.get("window_bars", 6))
+        win = int(e.get("window_bars", 2))
         r_in = parse_time(e.get("rough_in"))
         r_out = parse_time(e.get("rough_out"))
         in_t = snap_downbeat(

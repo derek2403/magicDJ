@@ -71,7 +71,7 @@ def default_entry(meta: dict) -> dict:
         "id": meta["id"],
         "rough_in": round(sug_in, 2),
         "rough_out": round(sug_out, 2),
-        "window_bars": 6,
+        "window_bars": 2,
         "beats": 8,
         "bpm_factor": 1.0,
         "transition": "auto",
