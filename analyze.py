@@ -57,17 +57,33 @@ def parse_artist(stem: str) -> str:
     return ""
 
 
-def decode_to_wav(src: Path, dst: Path) -> None:
-    if dst.exists():
+def write_json_atomic(path: Path, data: dict) -> None:
+    tmp = path.with_name(f".{path.name}.tmp")
+    tmp.write_text(json.dumps(data, indent=2))
+    tmp.replace(path)
+
+
+def source_signature(src: Path) -> list[int]:
+    st = src.stat()
+    return [st.st_size, st.st_mtime_ns]
+
+
+def decode_to_wav(src: Path, dst: Path, force: bool = False) -> None:
+    if dst.exists() and not force:
         return
     dst.parent.mkdir(parents=True, exist_ok=True)
-    subprocess.run(
-        [
-            "ffmpeg", "-y", "-v", "error", "-i", str(src),
-            "-ar", str(SR), "-ac", "2", "-c:a", "pcm_s16le", str(dst),
-        ],
-        check=True,
-    )
+    tmp = dst.with_name(f".{dst.stem}.tmp.wav")
+    try:
+        subprocess.run(
+            [
+                "ffmpeg", "-y", "-v", "error", "-i", str(src),
+                "-ar", str(SR), "-ac", "2", "-c:a", "pcm_s16le", str(tmp),
+            ],
+            check=True,
+        )
+        tmp.replace(dst)
+    finally:
+        tmp.unlink(missing_ok=True)
 
 
 def estimate_key(wav_path: Path) -> tuple[str, str]:
@@ -141,8 +157,10 @@ def separate_stems(
         inst *= scale
 
     sr_out = int(sep.samplerate)
-    sf.write(str(sp["vocals"]), vocals.T, sr_out, subtype="PCM_16")
-    sf.write(str(sp["no_vocals"]), inst.T, sr_out, subtype="PCM_16")
+    for key, audio in (("vocals", vocals), ("no_vocals", inst)):
+        tmp = sp[key].with_name(f".{key}.tmp.wav")
+        sf.write(str(tmp), audio.T, sr_out, subtype="PCM_16")
+        tmp.replace(sp[key])
     print(f"  -> saved vocals.wav & no_vocals.wav ({sr_out} Hz)")
     return {"vocals": str(sp["vocals"]), "no_vocals": str(sp["no_vocals"])}
 
@@ -392,7 +410,7 @@ def refresh_track_analysis(meta: dict) -> dict:
         meta["stems"] = {"vocals": str(sp["vocals"]), "no_vocals": str(sp["no_vocals"])}
     else:
         meta["stems"] = None
-    meta_path.write_text(json.dumps(meta, indent=2))
+    write_json_atomic(meta_path, meta)
     return meta
 
 
@@ -403,24 +421,38 @@ def analyze_paths(
     force: bool = False,
     with_stems: bool = False,
     stem_model: str = "htdemucs",
+    errors: list[str] | None = None,
 ) -> list[dict]:
-    """Analyze audio files and return their metadata dicts (cached in cache/meta)."""
+    """Analyze audio files and return their metadata dicts (cached in cache/meta).
+
+    A file that fails is reported in `errors` and does not stop the others.
+    """
     META_DIR.mkdir(parents=True, exist_ok=True)
     WAV_DIR.mkdir(parents=True, exist_ok=True)
     dev = pick_device(device)
     model = None
     results = []
 
-    for raw in paths:
-        src = Path(raw).expanduser().resolve()
-        if not src.exists() or src.suffix.lower() not in SUPPORTED_EXTS:
-            continue
+    def analyze_one(src: Path) -> dict:
+        nonlocal model, dev
         tid = track_id(src)
         wav_path = WAV_DIR / f"{tid}.wav"
         meta_path = META_DIR / f"{tid}.json"
 
-        if meta_path.exists() and wav_path.exists() and not force:
-            meta = json.loads(meta_path.read_text())
+        signature = source_signature(src)
+        meta = None
+        if meta_path.exists():
+            try:
+                meta = json.loads(meta_path.read_text())
+            except json.JSONDecodeError:
+                print(f"[warn] unreadable cache entry, re-analyzing: {src.name}")
+        # A replaced source file invalidates the decoded audio and stems.
+        changed = bool(meta) and meta.get("source_signature", signature) != signature
+
+        if meta and wav_path.exists() and not force and not changed:
+            if "source_signature" not in meta:
+                meta["source_signature"] = signature
+                write_json_atomic(meta_path, meta)
             needs_refresh = "sections" not in meta or "display_title" not in meta
             if with_stems and not has_stems(tid):
                 separate_stems(tid, wav_path, model_name=stem_model)
@@ -431,11 +463,15 @@ def analyze_paths(
                 f"[cached] {clean_display_title(src.stem)} -> "
                 f"{meta['bpm']:.2f} BPM | {meta['camelot']} | stems={meta.get('has_stems', False)}"
             )
-            results.append(meta)
-            continue
+            return meta
 
         print(f"[analyze] {src.name} ({model_name} on {dev}) ...")
-        decode_to_wav(src, wav_path)
+        had_stems = has_stems(tid)
+        decode_to_wav(src, wav_path, force=force or changed)
+        if changed:
+            sp_old = stem_paths(tid)
+            sp_old["vocals"].unlink(missing_ok=True)
+            sp_old["no_vocals"].unlink(missing_ok=True)
         info = sf.info(str(wav_path))
 
         if model is None:
@@ -470,8 +506,8 @@ def analyze_paths(
         key_name, camelot = estimate_key(wav_path)
         stems_info = None
         voc_path = None
-        if with_stems:
-            stems_info = separate_stems(tid, wav_path, model_name=stem_model)
+        if with_stems or (changed and had_stems):
+            stems_info = separate_stems(tid, wav_path, model_name=stem_model, force=force)
             voc_path = Path(stems_info["vocals"])
         elif has_stems(tid):
             sp = stem_paths(tid)
@@ -487,6 +523,7 @@ def analyze_paths(
             "display_title": clean_display_title(src.stem),
             "artist": parse_artist(src.stem),
             "source": str(src),
+            "source_signature": signature,
             "wav": str(wav_path),
             "duration": round(float(info.duration), 3),
             "bpm": round(bpm, 2),
@@ -497,13 +534,25 @@ def analyze_paths(
             "stems": stems_info,
             **extra,
         }
-        meta_path.write_text(json.dumps(meta, indent=2))
+        write_json_atomic(meta_path, meta)
         print(
             f"  -> {meta['bpm']:.2f} BPM | {camelot} ({key_name}) | "
             f"{len(beats_list)} beats, {len(downbeats_list)} downbeats | "
             f"{len(meta['sections'])} sections | stems={meta['has_stems']}"
         )
-        results.append(meta)
+        return meta
+
+    for raw in paths:
+        src = Path(raw).expanduser().resolve()
+        # "._name" files are macOS metadata sidecars, not audio.
+        if src.name.startswith(".") or not src.exists() or src.suffix.lower() not in SUPPORTED_EXTS:
+            continue
+        try:
+            results.append(analyze_one(src))
+        except Exception as e:
+            print(f"[skip] {src.name}: {type(e).__name__}")
+            if errors is not None:
+                errors.append(src.name)
 
     return results
 
@@ -513,7 +562,11 @@ def load_all_meta() -> dict[str, dict]:
         return {}
     out = {}
     for p in sorted(META_DIR.glob("*.json")):
-        m = json.loads(p.read_text())
+        try:
+            m = json.loads(p.read_text())
+        except json.JSONDecodeError:
+            print(f"[warn] skipping unreadable cache entry: {p.name}")
+            continue
         if Path(m.get("wav", "")).exists() and Path(m.get("source", "")).exists():
             m.setdefault("display_title", clean_display_title(m.get("title", m["id"])))
             m.setdefault("has_stems", has_stems(m["id"]))

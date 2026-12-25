@@ -1540,6 +1540,7 @@ $('scanBtn').addEventListener('click', async () => {
     plan = data.plan; metas = data.metas;
     renderTimeline();
     toast(`Analyzed ${data.count} tracks`, 'ok');
+    if (data.skipped?.length) toast(`Skipped unreadable: ${data.skipped.join(', ')}`, 'err');
     setStatus('Ready');
   } catch (e) {
     toast(e.message, 'err'); setStatus('Error');

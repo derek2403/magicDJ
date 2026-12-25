@@ -234,7 +234,8 @@ def scan_folder(req: ScanRequest):
     if not files:
         raise HTTPException(status_code=400, detail="No supported audio files found in folder.")
 
-    analyzed = analyze_paths(files, model_name=req.model, device="auto", with_stems=False)
+    skipped: list[str] = []
+    analyzed = analyze_paths(files, model_name=req.model, device="auto", with_stems=False, errors=skipped)
     if req.with_stems:
         def _do_batch():
             for m in analyzed:
@@ -251,7 +252,7 @@ def scan_folder(req: ScanRequest):
             plan["tracks"].append(default_entry(fresh))
             existing_ids.add(m["id"])
     save_plan(plan)
-    return {"plan": plan, "metas": metas, "count": len(analyzed)}
+    return {"plan": plan, "metas": metas, "count": len(analyzed), "skipped": skipped}
 
 
 def _separate_and_refresh_one(tid: str) -> dict:
