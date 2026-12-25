@@ -22,6 +22,7 @@ from analyze import (
     stem_paths,
 )
 from director import has_anthropic_key, run_claude_director, run_local_director
+from highlights import build_highlight_plan
 from engine import (
     ALL_MODES,
     AUDITION_PACK,
@@ -35,6 +36,8 @@ from engine import (
     PREVIEW_DIR,
     auto_order_tracks,
     export_full_mix,
+    is_harmonic,
+    shift_camelot,
     render_previews_for_gap,
     render_single_preview,
 )
@@ -331,6 +334,20 @@ def reorder_tracks(payload: PlanPayload):
     ordered = auto_order_tracks(payload.tracks, metas)
     plan = {"tracks": ordered}
     snapshot()
+    save_plan(plan)
+    return {"plan": plan}
+
+
+@app.post("/api/highlights")
+def highlight_mix(payload: PlanPayload):
+    """Pick each track's hook, order by key and tempo, and use smooth transitions."""
+    metas = load_all_meta()
+    entries = [t for t in payload.tracks if t.get("id") in metas]
+    if len(entries) < 2:
+        raise HTTPException(status_code=400, detail="Add at least 2 tracks first.")
+    save_plan({"tracks": payload.tracks})
+    snapshot()
+    plan = {"tracks": build_highlight_plan(entries, metas, is_harmonic, shift_camelot)}
     save_plan(plan)
     return {"plan": plan}
 

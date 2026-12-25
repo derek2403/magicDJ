@@ -473,6 +473,7 @@
     <button id="savePlaylistBtn" title="Save this track order and its settings">Save Playlist</button>
     <button id="undoBtn" title="Undo the last auto-order, AI mix or playlist load" disabled>Undo</button>
     <button id="libraryToggleBtn" title="Scan folder & extract stems">+ Library</button>
+    <button id="highlightBtn" title="Find each song's hook, order by key and tempo, blend smoothly">Auto Highlights</button>
     <button id="orderBtn" title="Sort by BPM + Camelot key">Auto-Order</button>
     <button id="aiOpenBtn" class="hero-ai">✦ AI Mix Director</button>
     <button id="exportBtn" class="primary">Export Mix</button>
@@ -1511,6 +1512,18 @@ $('savePlaylistBtn').addEventListener('click', async () => {
     await refreshPlaylists();
     toast(`Saved playlist "${currentPlaylist}"`, 'ok');
   } catch (e) { toast(e.message, 'err'); }
+});
+
+$('highlightBtn').addEventListener('click', async () => {
+  $('highlightBtn').disabled = true;
+  setStatus('Finding highlights…');
+  try {
+    await postJson('/api/highlights', { tracks: plan.tracks });
+    location.reload();
+  } catch (e) {
+    toast(e.message, 'err'); setStatus('Error');
+    $('highlightBtn').disabled = false;
+  }
 });
 
 $('undoBtn').addEventListener('click', async () => {
