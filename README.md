@@ -19,7 +19,7 @@ source .venv/bin/activate
 # 1) Pre-analyze tracks + extract Demucs MLX stems + detect sections
 python analyze.py ~/Desktop/music --model final0 --stems
 
-# 2) Launch the browser studio (optional: export ANTHROPIC_API_KEY=sk-ant-...)
+# 2) Launch the browser studio (optional: put ANTHROPIC_API_KEY=... in a .env file; git ignores it)
 uvicorn server:app --host 127.0.0.1 --port 8000
 ```
 

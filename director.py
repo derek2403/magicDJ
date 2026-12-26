@@ -2,9 +2,11 @@
 """AI Mix Director: Claude API planner + deterministic local fallback + beat_this cut guard."""
 import json
 import os
+from pathlib import Path
 from typing import Any
 
 import soundfile as sf
+from dotenv import dotenv_values
 
 from analyze import stem_paths
 from engine import (
@@ -22,8 +24,17 @@ from engine import (
 )
 
 
+ENV_PATH = Path(__file__).resolve().parent / ".env"
+
+
+def env_setting(name: str, default: str = "") -> str:
+    """Read from .env (re-read each time, so no restart is needed), else the environment."""
+    value = (dotenv_values(ENV_PATH).get(name) or "").strip()
+    return value or os.getenv(name, default).strip()
+
+
 def has_anthropic_key() -> bool:
-    return bool(os.getenv("ANTHROPIC_API_KEY", "").strip())
+    return bool(env_setting("ANTHROPIC_API_KEY"))
 
 
 def build_director_context(metas: dict[str, dict], track_ids: list[str] | None = None) -> list[dict]:
@@ -264,7 +275,7 @@ def run_claude_director(
     model: str | None = None,
 ) -> dict:
     """Use Claude API via structured tool-use to direct track order, section cuts, and FX stack."""
-    key = (api_key or os.getenv("ANTHROPIC_API_KEY", "")).strip()
+    key = (api_key or env_setting("ANTHROPIC_API_KEY")).strip()
     if not key:
         raise ValueError("Missing ANTHROPIC_API_KEY (set env var or paste key in the modal).")
 
@@ -339,7 +350,7 @@ def run_claude_director(
         },
     }
 
-    chosen_model = (model or os.getenv("ANTHROPIC_MODEL", "claude-haiku-5-5")).strip()
+    chosen_model = (model or env_setting("ANTHROPIC_MODEL", "claude-haiku-5-5")).strip()
     client = anthropic.Anthropic(api_key=key)
     # Current models reject a forced tool_choice; the system prompt asks for the call.
     # Streaming avoids timeouts on long plans. Larger models can also retry a declined

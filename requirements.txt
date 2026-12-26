@@ -12,5 +12,6 @@ scipy
 pyrubberband
 demucs-mlx
 anthropic
+python-dotenv
 fastapi
 uvicorn[standard]
